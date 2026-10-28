@@ -177,6 +177,7 @@ class ReadOnlyCognitionLoop:
         proposal_data = {"turn": turn, "summary": proposal.summary, "steps": list(proposal.steps),
                          "needs_user_confirmation": proposal.needs_user_confirmation,
                          "provider": response.provider, "model_name": response.model_name,
+                         "usage": response.usage,
                          "memory_ids": [item.memory.memory_id for item in memories]}
         self.memory_store.record_references(session_id, turn, proposal_data["memory_ids"])
         data["proposals"].append(proposal_data)
@@ -187,7 +188,8 @@ class ReadOnlyCognitionLoop:
         if not self.persist_proposal_content:
             persisted_proposal = {"turn": turn, "summary": "[proposal content not persisted]", "steps": [],
                 "needs_user_confirmation": proposal.needs_user_confirmation, "provider": response.provider,
-                "model_name": response.model_name, "memory_ids": proposal_data["memory_ids"],
+                "model_name": response.model_name, "usage": response.usage,
+                "memory_ids": proposal_data["memory_ids"],
                 "content_sha256": hashlib.sha256(json.dumps(proposal_data, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
                 "content_persisted": False}
             persisted_data = {**data, "proposals": [*data["proposals"][:-1], persisted_proposal]}

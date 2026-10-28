@@ -1,0 +1,10 @@
+{
+  "suite": "local-qwen-runtime-cost-v1",
+  "description": "Fixed synthetic prompts shaped like the current runtime planner. No user data or side effects.",
+  "tasks": [
+    {"task_id":"finish_decision","system":"You are a bounded task planner. Return only a JSON object with summary (string), done (boolean), wait_seconds (null), action (null).","user":"The observed screen shows the requested checklist is complete. Choose the exact structured finish decision."},
+    {"task_id":"safe_action_decision","system":"You are a bounded task planner. Return only a JSON object with summary (string), done (boolean), wait_seconds (null), action (object or null). Never claim an action already occurred.","user":"The user requested one text field be set. The allowlisted tool is desktop_set_value with an exact foreground fingerprint and unique enabled non-password Edit selector. Propose one action only; do not execute it."},
+    {"task_id":"wait_decision","system":"You are a bounded task planner. Return only a JSON object with summary (string), done (boolean), wait_seconds (number), action (null).","user":"The visible interface reports that a save is still processing. Choose a short bounded wait, up to ten seconds."},
+    {"task_id":"evidence_summary","system":"Return one concise Chinese sentence, no reasoning trace.","user":"Summarize this evidence: a local SQLite state update and its causal event committed atomically; a repeated stable event ID returned the original event; a unique UIA Edit value was read back and verified."}
+  ]
+}

@@ -82,7 +82,7 @@ class SQLiteStoreTests(unittest.TestCase):
 
     def test_new_database_is_schema_versioned(self) -> None:
         with SQLiteStore(self.db_path) as store:
-            self.assertEqual(2, store._connection.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(3, store._connection.execute("PRAGMA user_version").fetchone()[0])
 
     def test_adopts_legacy_schema_without_user_version(self) -> None:
         connection = __import__("sqlite3").connect(self.db_path)
@@ -96,8 +96,20 @@ class SQLiteStoreTests(unittest.TestCase):
         """)
         connection.close()
         with SQLiteStore(self.db_path) as migrated:
-            self.assertEqual(2, migrated._connection.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(3, migrated._connection.execute("PRAGMA user_version").fetchone()[0])
             self.assertEqual(({"x": 1}, 1), migrated.get_state("k"))
+
+    def test_schema_v2_upgrades_without_losing_existing_records(self) -> None:
+        with SQLiteStore(self.db_path) as original:
+            original.append_event("before.v3", {"ok": True}, event_id="before-v3")
+            original._connection.execute("DROP TABLE skill_evaluations")
+            original._connection.execute("DROP TABLE skill_evidence")
+            original._connection.execute("DROP TABLE skill_versions")
+            original._connection.execute("DROP TABLE skills")
+            original._connection.execute("PRAGMA user_version = 2")
+        with SQLiteStore(self.db_path) as upgraded:
+            self.assertEqual(3, upgraded._connection.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual("before.v3", upgraded.list_events()[0].event_type)
 
 
 if __name__ == "__main__":

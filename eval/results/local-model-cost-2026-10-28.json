@@ -1,0 +1,233 @@
+{
+  "suite": "local-qwen-runtime-cost-v1",
+  "generated_at": "2026-10-28T11:39:37.659204+00:00",
+  "model_id": "Qwen3-8B-Q4_K_M.gguf",
+  "server": "http://127.0.0.1:8080/v1",
+  "runs_per_task_variant": 2,
+  "max_output_tokens_per_request": 128,
+  "measurement": {
+    "request_count": 16,
+    "total_request_latency_seconds": 30.759771099999853,
+    "gpu_power_sensor": "nvidia-smi power.draw",
+    "gpu_idle_mean_watts": 1.5783333333333334,
+    "gpu_during_benchmark_mean_watts": 74.03862068965518,
+    "gpu_energy_total_wh_approx": 0.6750846092468182,
+    "gpu_energy_incremental_wh_approx": 0.6191282924779649,
+    "gpu_energy_scope_note": "Board power sampled every 0.5s; approximate and includes other GPU consumers. Incremental estimate subtracts idle mean. CPU/system energy and capital costs are excluded.",
+    "provider_api_charge_usd": 0.0,
+    "electricity_cost": null,
+    "electricity_cost_formula": "gpu_energy_incremental_wh_approx / 1000 * local electricity price per kWh; exact tariff not available.",
+    "cost_scope_note": "The model ran on the existing local GPU; no hosted inference API was called.",
+    "sampling_period_seconds": 0.5,
+    "request_total_tokens": 2586,
+    "tokens_missing_from_response_count": 0
+  },
+  "variants": {
+    "server_default_reasoning": {
+      "requests": 8,
+      "p50_latency_seconds": 2.721146050000243,
+      "p95_latency_seconds": 3.0150002999998833,
+      "prompt_tokens_total": 564,
+      "completion_tokens_total": 1024,
+      "empty_content_requests": 8,
+      "truncated_requests": 8
+    },
+    "qwen_thinking_disabled": {
+      "requests": 8,
+      "p50_latency_seconds": 0.8608613000005789,
+      "p95_latency_seconds": 1.8598502000004373,
+      "prompt_tokens_total": 596,
+      "completion_tokens_total": 402,
+      "empty_content_requests": 0,
+      "truncated_requests": 0
+    }
+  },
+  "requests": [
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "finish_decision",
+      "run": 1,
+      "latency_seconds": 3.0150002999998833,
+      "prompt_tokens": 60,
+      "completion_tokens": 128,
+      "total_tokens": 188,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "finish_decision",
+      "run": 2,
+      "latency_seconds": 2.697652200000448,
+      "prompt_tokens": 60,
+      "completion_tokens": 128,
+      "total_tokens": 188,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "safe_action_decision",
+      "run": 1,
+      "latency_seconds": 2.7406553000000713,
+      "prompt_tokens": 93,
+      "completion_tokens": 128,
+      "total_tokens": 221,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "safe_action_decision",
+      "run": 2,
+      "latency_seconds": 2.711684999998397,
+      "prompt_tokens": 93,
+      "completion_tokens": 128,
+      "total_tokens": 221,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "wait_decision",
+      "run": 1,
+      "latency_seconds": 2.729037099999914,
+      "prompt_tokens": 65,
+      "completion_tokens": 128,
+      "total_tokens": 193,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "wait_decision",
+      "run": 2,
+      "latency_seconds": 2.711919299999863,
+      "prompt_tokens": 65,
+      "completion_tokens": 128,
+      "total_tokens": 193,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "evidence_summary",
+      "run": 1,
+      "latency_seconds": 2.753849900000205,
+      "prompt_tokens": 64,
+      "completion_tokens": 128,
+      "total_tokens": 192,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "server_default_reasoning",
+      "task_id": "evidence_summary",
+      "run": 2,
+      "latency_seconds": 2.713255000000572,
+      "prompt_tokens": 64,
+      "completion_tokens": 128,
+      "total_tokens": 192,
+      "finish_reason": "length",
+      "content_chars": 0
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "finish_decision",
+      "run": 1,
+      "latency_seconds": 0.8181423000005452,
+      "prompt_tokens": 64,
+      "completion_tokens": 37,
+      "total_tokens": 101,
+      "finish_reason": "stop",
+      "content_chars": 139
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "finish_decision",
+      "run": 2,
+      "latency_seconds": 0.8057823999988614,
+      "prompt_tokens": 64,
+      "completion_tokens": 37,
+      "total_tokens": 101,
+      "finish_reason": "stop",
+      "content_chars": 139
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "safe_action_decision",
+      "run": 1,
+      "latency_seconds": 1.8598502000004373,
+      "prompt_tokens": 97,
+      "completion_tokens": 86,
+      "total_tokens": 183,
+      "finish_reason": "stop",
+      "content_chars": 350
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "safe_action_decision",
+      "run": 2,
+      "latency_seconds": 1.8150801000010688,
+      "prompt_tokens": 97,
+      "completion_tokens": 86,
+      "total_tokens": 183,
+      "finish_reason": "stop",
+      "content_chars": 350
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "wait_decision",
+      "run": 1,
+      "latency_seconds": 0.8072604999997566,
+      "prompt_tokens": 69,
+      "completion_tokens": 36,
+      "total_tokens": 105,
+      "finish_reason": "stop",
+      "content_chars": 115
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "wait_decision",
+      "run": 2,
+      "latency_seconds": 0.7679888000002393,
+      "prompt_tokens": 69,
+      "completion_tokens": 36,
+      "total_tokens": 105,
+      "finish_reason": "stop",
+      "content_chars": 115
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "evidence_summary",
+      "run": 1,
+      "latency_seconds": 0.9090323999989778,
+      "prompt_tokens": 68,
+      "completion_tokens": 42,
+      "total_tokens": 110,
+      "finish_reason": "stop",
+      "content_chars": 211
+    },
+    {
+      "variant": "qwen_thinking_disabled",
+      "task_id": "evidence_summary",
+      "run": 2,
+      "latency_seconds": 0.9035803000006126,
+      "prompt_tokens": 68,
+      "completion_tokens": 42,
+      "total_tokens": 110,
+      "finish_reason": "stop",
+      "content_chars": 211
+    }
+  ],
+  "runtime_smoke": {
+    "calls": 1,
+    "prompt_tokens": 118,
+    "completion_tokens": 55,
+    "total_tokens": 173,
+    "database": "work/local-model-usage-smoke.sqlite3 (gitignored)",
+    "sqlite_integrity_check": "ok",
+    "observation_text_in_events_or_state": false,
+    "note": "Real text-only CLI path with thinking disabled; usage persisted as non-content metadata. The synthetic observation body was absent from every event and state row."
+  }
+}

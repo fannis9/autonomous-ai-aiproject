@@ -243,7 +243,7 @@ def run_evaluation(*, report_path: str | Path | None = None) -> dict:
                     "source_accuracy": mean_metric("source_accuracy"),
                     "recovery_accuracy": mean_metric("recovery_accuracy"),
                     "duplicate_actions": sum(int(item.metrics.get("duplicate_actions", 0) or 0) for item in results),
-                    "model_cost_usd": None, "cost_note": "Unavailable: adapters do not expose token usage or pricing metadata."},
+                    "model_cost_usd": None, "cost_note": "Not measured by deterministic replay: its planner fixtures do not make billable or locally metered model calls. See the separate real local-model benchmark for token usage and approximate GPU energy."},
         "gates": manifest["gates"], "results": [asdict(item) for item in results],
     }
     gates = manifest["gates"]

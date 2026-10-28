@@ -37,6 +37,7 @@ class ModelResponse:
     content: str
     model_name: str
     provider: str
+    usage: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)

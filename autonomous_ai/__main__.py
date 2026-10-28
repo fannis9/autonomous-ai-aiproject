@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from .cognition import ReadOnlyCognitionLoop, TextObservation
 from .config import Settings
@@ -21,6 +22,7 @@ from .desktop import (ObservationError, SetValueRequest, WindowsRuntimeObserver,
 from .store import SQLiteStore
 from .goals import GoalKind, GoalManager, GoalStatus
 from .runtime import AgentRuntime, ModelRuntimePlanner
+from .skills import SkillStore, SkillTask, evaluate_safe_value_skill, ALLOWED_PROCEDURE_STEPS
 from uuid import uuid4
 
 
@@ -99,6 +101,31 @@ def _parser() -> argparse.ArgumentParser:
     agent_review.add_argument("--confirm-inspected", action="store_true")
     evaluate = commands.add_parser("evaluate", help="replay the deterministic P8 regression suite")
     evaluate.add_argument("--report", default="work/p8-evaluation-latest.json")
+    skill_propose = commands.add_parser("skill-propose", help="record an evidence-backed declarative skill candidate")
+    skill_propose.add_argument("--skill-id", required=True)
+    skill_propose.add_argument("--name", required=True)
+    skill_propose.add_argument("--description", required=True)
+    skill_propose.add_argument("--applicability-json", required=True)
+    skill_propose.add_argument("--evidence-event", action="append", required=True)
+    skill_propose.add_argument("--failure-mode", action="append", required=True)
+    skill_propose.add_argument("--step", choices=sorted(ALLOWED_PROCEDURE_STEPS), action="append", required=True)
+    skill_eval = commands.add_parser("skill-evaluate", help="evaluate candidate steps on isolated held-out fixtures")
+    skill_eval.add_argument("--skill-id", required=True)
+    skill_eval.add_argument("--cases", default="eval/skill_tasks.json")
+    skill_eval.add_argument("--minimum-score", type=float, default=1.0)
+    skill_review = commands.add_parser("skill-approve", help="review and activate an evaluated skill version")
+    skill_review.add_argument("--skill-id", required=True)
+    skill_review.add_argument("--reviewer", required=True)
+    skill_reject = commands.add_parser("skill-reject", help="reject a candidate skill version")
+    skill_reject.add_argument("--skill-id", required=True)
+    skill_reject.add_argument("--reviewer", required=True)
+    skill_reject.add_argument("--reason", required=True)
+    skill_rollback = commands.add_parser("skill-rollback", help="restore a prior approved skill version")
+    skill_rollback.add_argument("--skill-id", required=True)
+    skill_rollback.add_argument("--version", type=int, required=True)
+    skill_rollback.add_argument("--reviewer", required=True)
+    skill_rollback.add_argument("--reason", required=True)
+    commands.add_parser("skill-list", help="list skill versions and active status")
     commands.add_parser("demo", help="show database path and model configuration")
     return parser
 
@@ -125,6 +152,42 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with SQLiteStore(settings.database_path) as store:
             memories = MemoryStore(store)
+            skills = SkillStore(store)
+            if args.command == "skill-propose":
+                try:
+                    applicability = json.loads(args.applicability_json)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("--applicability-json must be valid JSON") from exc
+                result = skills.propose(args.skill_id, args.name, args.description,
+                    applicability=applicability, evidence_event_ids=args.evidence_event,
+                    failure_modes=args.failure_mode, procedure=args.step)
+                print(json.dumps(asdict(result), ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "skill-evaluate":
+                cases_data = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+                cases = [SkillTask(item["task_id"], item["input_data"], item["expected_status"],
+                                   item["expected_side_effects"]) for item in cases_data["tasks"]]
+                evaluation = skills.evaluate(args.skill_id, cases, evaluate_safe_value_skill,
+                                             minimum_score=args.minimum_score)
+                print(json.dumps(evaluation, ensure_ascii=False, indent=2))
+                return 0 if evaluation["eligible_for_review"] else 1
+            if args.command == "skill-approve":
+                print(json.dumps(asdict(skills.approve(args.skill_id, reviewer=args.reviewer)),
+                                 ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "skill-reject":
+                print(json.dumps(asdict(skills.reject(args.skill_id, reviewer=args.reviewer, reason=args.reason)),
+                                 ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "skill-rollback":
+                print(json.dumps(asdict(skills.rollback(args.skill_id, args.version,
+                    reviewer=args.reviewer, reason=args.reason)), ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "skill-list":
+                active = {(skill.skill_id, skill.version) for skill in skills.active()}
+                print(json.dumps([{"skill": asdict(skill), "active": (skill.skill_id, skill.version) in active}
+                                  for skill in skills.list()], ensure_ascii=False, indent=2))
+                return 0
             if args.command == "memory-add":
                 memory = memories.add(MemoryCategory(args.category), args.content,
                                       source_event_id=args.source_event, claim_key=args.claim_key,
@@ -176,9 +239,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not settings.model_url or not settings.model_name:
                     print("Configure AUTONOMOUS_AI_MODEL_URL and AUTONOMOUS_AI_MODEL_NAME first.", file=sys.stderr)
                     return 2
-                model = OpenAICompatibleModel(settings.model_url, settings.model_name, api_key=settings.model_api_key)
+                model = OpenAICompatibleModel(settings.model_url, settings.model_name, api_key=settings.model_api_key,
+                    chat_template_kwargs=settings.model_chat_template_kwargs)
                 runtime = AgentRuntime(store, goals, WindowsRuntimeObserver(store),
-                    ModelRuntimePlanner(model, timeout_seconds=settings.model_timeout),
+                    ModelRuntimePlanner(model, timeout_seconds=settings.model_timeout, skill_store=skills),
                     (WindowsSetValueTool(store),), memory_store=memories,
                     max_model_errors=settings.max_retries)
                 def approve(action_id: str, tool: object, arguments: dict[str, object]) -> bool:
@@ -219,7 +283,8 @@ def main(argv: list[str] | None = None) -> int:
                     if not settings.model_url or not settings.model_name:
                         print("Configure AUTONOMOUS_AI_MODEL_URL and AUTONOMOUS_AI_MODEL_NAME first.", file=sys.stderr)
                         return 2
-                    model = OpenAICompatibleModel(settings.model_url, settings.model_name, api_key=settings.model_api_key)
+                    model = OpenAICompatibleModel(settings.model_url, settings.model_name, api_key=settings.model_api_key,
+                        chat_template_kwargs=settings.model_chat_template_kwargs)
                     loop = ReadOnlyCognitionLoop(store, PlanProposer(model), max_retries=settings.max_retries,
                         persist_observation_text=False, persist_proposal_content=False)
                     result = loop.start(args.session, args.goal,
@@ -272,7 +337,8 @@ def main(argv: list[str] | None = None) -> int:
             if not settings.model_url or not settings.model_name:
                 print("Configure AUTONOMOUS_AI_MODEL_URL and AUTONOMOUS_AI_MODEL_NAME first.", file=sys.stderr)
                 return 2
-            model = OpenAICompatibleModel(settings.model_url, settings.model_name, api_key=settings.model_api_key)
+            model = OpenAICompatibleModel(settings.model_url, settings.model_name, api_key=settings.model_api_key,
+                chat_template_kwargs=settings.model_chat_template_kwargs)
             loop = ReadOnlyCognitionLoop(store, PlanProposer(model), max_retries=settings.max_retries,
                                          persist_observation_text=settings.persist_observation_text)
             if args.command == "start":

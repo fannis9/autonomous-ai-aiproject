@@ -39,10 +39,12 @@ class PlanProposer:
 class OpenAICompatibleModel:
     """Minimal adapter for local llama.cpp/Ollama OpenAI-compatible chat endpoints."""
 
-    def __init__(self, base_url: str, model_name: str, *, api_key: str | None = None):
+    def __init__(self, base_url: str, model_name: str, *, api_key: str | None = None,
+                 chat_template_kwargs: dict[str, object] | None = None):
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
         self.api_key = api_key
+        self.chat_template_kwargs = dict(chat_template_kwargs or {})
 
     def generate(self, request: ModelRequest) -> ModelResponse:
         if request.timeout_seconds <= 0:
@@ -57,6 +59,8 @@ class OpenAICompatibleModel:
         }
         if request.json_schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "proposal", "schema": request.json_schema}}
+        if self.chat_template_kwargs:
+            body["chat_template_kwargs"] = self.chat_template_kwargs
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -80,4 +84,11 @@ class OpenAICompatibleModel:
             raise ModelOutputError("model endpoint response is missing chat content") from exc
         if not isinstance(content, str):
             raise ModelOutputError("model content must be text")
-        return ModelResponse(request.request_id, content, self.model_name, "openai-compatible")
+        usage_data = payload.get("usage")
+        usage = None
+        if isinstance(usage_data, dict):
+            parsed = {key: usage_data[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                      if isinstance(usage_data.get(key), int) and not isinstance(usage_data.get(key), bool)
+                      and usage_data[key] >= 0}
+            usage = parsed or None
+        return ModelResponse(request.request_id, content, self.model_name, "openai-compatible", usage)

@@ -13,14 +13,15 @@ from autonomous_ai.store import SQLiteStore
 
 
 class FakeModel:
-    def __init__(self, outputs: list[str] | None = None, error: Exception | None = None):
-        self.outputs, self.error, self.requests = outputs or [], error, []
+    def __init__(self, outputs: list[str] | None = None, error: Exception | None = None,
+                 usage: dict[str, int] | None = None):
+        self.outputs, self.error, self.requests, self.usage = outputs or [], error, [], usage
 
     def generate(self, request: ModelRequest) -> ModelResponse:
         self.requests.append(request)
         if self.error:
             raise self.error
-        return ModelResponse(request.request_id, self.outputs.pop(0), "fake", "test")
+        return ModelResponse(request.request_id, self.outputs.pop(0), "fake", "test", self.usage)
 
 
 class CognitionLoopTests(unittest.TestCase):
@@ -36,7 +37,8 @@ class CognitionLoopTests(unittest.TestCase):
         return json.dumps({"summary": text, "steps": steps or [], "needs_user_confirmation": False})
 
     def test_one_turn_records_observation_and_proposal_without_tools(self) -> None:
-        model = FakeModel([self.response(steps=["compare the supplied facts"])])
+        model = FakeModel([self.response(steps=["compare the supplied facts"])],
+                          usage={"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20})
         with SQLiteStore(self.path) as store:
             loop = ReadOnlyCognitionLoop(store, PlanProposer(model))
             result = loop.start("s1", "Summarize", TextObservation("user_text", "Fact A"), max_turns=1)
@@ -45,6 +47,8 @@ class CognitionLoopTests(unittest.TestCase):
             self.assertEqual("Fact A", model.requests[0].user_prompt.split("Read-only observation:\n")[1].split("\n")[0])
             self.assertEqual(["cognition.started", "cognition.turn_started", "cognition.proposal_recorded"],
                              [e.event_type for e in store.list_events()])
+            self.assertEqual({"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
+                             store.list_events()[-1].payload["usage"])
 
     def test_budget_and_resume_after_database_reopen(self) -> None:
         fake = FakeModel([self.response("first"), self.response("second")])

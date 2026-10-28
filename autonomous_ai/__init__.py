@@ -9,11 +9,12 @@ from .desktop import (DesktopActionResult, DesktopControl, DesktopObservation, O
                       SetValueRequest, WindowsRuntimeObserver, WindowsSetValueTool,
                       WindowsUIAAdapter, WindowsUIAObserver)
 from .runtime import AgentRuntime, ModelRuntimePlanner, RuntimeAction, RuntimeDecision, RuntimeResult
+from .skills import SkillStore, SkillTask, SkillVersion
 from .store import SQLiteStore
 
 __all__ = ["AgentRuntime", "CognitionResult", "DemoGoalRunner", "DesktopActionResult", "DesktopControl", "DesktopObservation", "Event", "Goal", "GoalKind", "GoalManager", "GoalStatus", "Memory",
            "MemoryCategory", "MemoryStatus", "MemoryStore", "Model", "ModelRequest",
            "ModelResponse", "OpenAICompatibleModel", "PlanProposal", "PlanProposer", "ReadOnlyCognitionLoop",
            "ModelRuntimePlanner", "ObservationError", "RetrievedMemory", "RuntimeAction", "RuntimeDecision", "RuntimeResult",
-           "SetValueRequest", "SQLiteStore", "TextObservation", "Tool", "WindowsRuntimeObserver", "WindowsSetValueTool",
+           "SetValueRequest", "SkillStore", "SkillTask", "SkillVersion", "SQLiteStore", "TextObservation", "Tool", "WindowsRuntimeObserver", "WindowsSetValueTool",
            "WindowsUIAAdapter", "WindowsUIAObserver"]

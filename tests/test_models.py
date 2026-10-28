@@ -39,7 +39,8 @@ class ModelContractTests(unittest.TestCase):
             def do_POST(self) -> None:
                 length = int(self.headers["Content-Length"])
                 captured["body"] = json.loads(self.rfile.read(length))
-                response = json.dumps({"choices": [{"message": {"content": '{"summary":"ok","steps":[],"needs_user_confirmation":false}'}}]}).encode()
+                response = json.dumps({"choices": [{"message": {"content": '{"summary":"ok","steps":[],"needs_user_confirmation":false}'}}],
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(response)))
@@ -53,10 +54,13 @@ class ModelContractTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            model = OpenAICompatibleModel(f"http://127.0.0.1:{server.server_port}/v1", "local-qwen")
+            model = OpenAICompatibleModel(f"http://127.0.0.1:{server.server_port}/v1", "local-qwen",
+                                         chat_template_kwargs={"enable_thinking": False})
             response = model.generate(ModelRequest("r1", "system", "user", timeout_seconds=2))
             self.assertEqual("local-qwen", response.model_name)
             self.assertEqual("system", captured["body"]["messages"][0]["content"])
+            self.assertEqual({"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11}, response.usage)
+            self.assertEqual({"enable_thinking": False}, captured["body"]["chat_template_kwargs"])
         finally:
             server.shutdown()
             server.server_close()

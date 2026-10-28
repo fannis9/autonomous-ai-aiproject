@@ -88,6 +88,17 @@ class RuntimeTests(unittest.TestCase):
             RuntimeDecision.parse(json.dumps({"summary": "invalid wait", "done": False,
                 "wait_seconds": 0, "action": None}))
 
+    def test_model_usage_is_recorded_as_noncontent_planning_metadata(self):
+        usage = {"prompt_tokens": 24, "completion_tokens": 12, "total_tokens": 36}
+        decision = RuntimeDecision("goal is complete", True, model_usage=usage)
+        with SQLiteStore(self.db_path) as store:
+            goals, _observer, runtime = self.setup_runtime(store, ScriptedPlanner([decision]))
+            goals.create("usage-task", "Complete a fixture task", max_cycles=1, max_tool_calls=0)
+            result = runtime.run("usage-task")
+            self.assertEqual("completed", result.status)
+            planned = next(event for event in store.list_events() if event.event_type == "runtime.planned")
+            self.assertEqual(usage, planned.payload["model_usage"])
+
     def test_action_requires_approval_then_is_verified_and_recorded(self):
         secret = "transient test value"
         tool = FakeTool()

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .contracts import Event
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class SQLiteStore:
@@ -96,6 +96,48 @@ class SQLiteStore:
                     PRIMARY KEY(session_id, turn, memory_id)
                 );
                 PRAGMA user_version = 2;
+                COMMIT;""")
+            version = 2
+        if version == 2:
+            self._connection.executescript("""BEGIN IMMEDIATE;
+                CREATE TABLE skills (
+                    skill_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    active_version INTEGER,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE skill_versions (
+                    skill_id TEXT NOT NULL REFERENCES skills(skill_id),
+                    version INTEGER NOT NULL CHECK(version > 0),
+                    description TEXT NOT NULL,
+                    applicability_json TEXT NOT NULL,
+                    failure_modes_json TEXT NOT NULL,
+                    procedure_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('candidate','approved','rejected','rolled_back')),
+                    evaluation_json TEXT,
+                    created_at TEXT NOT NULL,
+                    reviewed_by TEXT,
+                    PRIMARY KEY(skill_id, version)
+                );
+                CREATE TABLE skill_evidence (
+                    skill_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    event_id TEXT NOT NULL REFERENCES events(event_id),
+                    PRIMARY KEY(skill_id, version, event_id),
+                    FOREIGN KEY(skill_id, version) REFERENCES skill_versions(skill_id, version)
+                );
+                CREATE TABLE skill_evaluations (
+                    evaluation_id TEXT PRIMARY KEY,
+                    skill_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    task_set_sha256 TEXT NOT NULL,
+                    results_json TEXT NOT NULL,
+                    passed INTEGER NOT NULL CHECK(passed IN (0,1)),
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(skill_id, version) REFERENCES skill_versions(skill_id, version)
+                );
+                CREATE INDEX skill_version_status ON skill_versions(skill_id, status);
+                PRAGMA user_version = 3;
                 COMMIT;""")
 
     @staticmethod
