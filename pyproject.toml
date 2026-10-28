@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autonomous-ai-foundation"
+version = "0.1.0"
+description = "A persistent, auditable Python and SQLite foundation for an autonomous AI system"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["autonomous_ai*"]

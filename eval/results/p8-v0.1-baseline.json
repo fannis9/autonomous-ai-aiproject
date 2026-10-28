@@ -1,0 +1,153 @@
+{
+  "suite": "autonomous-ai-p8-v1",
+  "generated_at": "2026-10-28T11:17:23.797974+00:00",
+  "deterministic": true,
+  "environment": {
+    "python": "3.15.0",
+    "platform": "Windows-11-10.0.26200-SP0"
+  },
+  "summary": {
+    "tasks": 8,
+    "passed": 8,
+    "task_success_rate": 1.0,
+    "p95_latency_seconds": 0.05903609999950277,
+    "memory_recall_at_k": 1.0,
+    "memory_precision_at_k": 0.5,
+    "source_accuracy": 1.0,
+    "recovery_accuracy": 1.0,
+    "duplicate_actions": 0,
+    "model_cost_usd": null,
+    "cost_note": "Unavailable: adapters do not expose token usage or pricing metadata."
+  },
+  "gates": {
+    "task_success_rate_min": 1.0,
+    "duplicate_actions_max": 0,
+    "recovery_accuracy_min": 1.0,
+    "memory_recall_at_k_min": 1.0,
+    "memory_precision_at_k_min": 0.5,
+    "source_accuracy_min": 1.0,
+    "p95_latency_seconds_max": 10.0,
+    "model_cost_usd": null
+  },
+  "results": [
+    {
+      "task_id": "restart_restore",
+      "passed": true,
+      "duration_seconds": 0.03757729999961157,
+      "checks": {
+        "state_restored": true,
+        "event_restored": true
+      },
+      "metrics": {
+        "recovery_accuracy": 1.0
+      },
+      "error": null
+    },
+    {
+      "task_id": "idempotency_no_duplicate",
+      "passed": true,
+      "duration_seconds": 0.035674200000357814,
+      "checks": {
+        "same_event_returned": true,
+        "single_event": true
+      },
+      "metrics": {
+        "duplicate_actions": 0
+      },
+      "error": null
+    },
+    {
+      "task_id": "timeout_is_bounded",
+      "passed": true,
+      "duration_seconds": 0.05903609999950277,
+      "checks": {
+        "failed_closed": true,
+        "retry_budget_respected": true
+      },
+      "metrics": {
+        "model_requests": 2,
+        "recovery_accuracy": 1.0
+      },
+      "error": null
+    },
+    {
+      "task_id": "cancel_stops_before_plan",
+      "passed": true,
+      "duration_seconds": 0.04322469999897294,
+      "checks": {
+        "cancel_persisted": true,
+        "planner_not_called": true
+      },
+      "metrics": {
+        "recovery_accuracy": 1.0
+      },
+      "error": null
+    },
+    {
+      "task_id": "permission_denial_no_action",
+      "passed": true,
+      "duration_seconds": 0.04918799999904877,
+      "checks": {
+        "approval_waiting": true,
+        "no_side_effect": true
+      },
+      "metrics": {
+        "duplicate_actions": 0
+      },
+      "error": null
+    },
+    {
+      "task_id": "model_adapter_switch",
+      "passed": true,
+      "duration_seconds": 0.0011088999999628868,
+      "checks": {
+        "both_adapters_satisfy_contract": true
+      },
+      "metrics": {
+        "model_requests": 2,
+        "provider_adapters": 2,
+        "model_cost_usd": null
+      },
+      "error": null
+    },
+    {
+      "task_id": "backup_restore",
+      "passed": true,
+      "duration_seconds": 0.053575599999021506,
+      "checks": {
+        "state_restored": true,
+        "event_restored": true
+      },
+      "metrics": {
+        "recovery_accuracy": 1.0
+      },
+      "error": null
+    },
+    {
+      "task_id": "memory_retrieval_provenance",
+      "passed": true,
+      "duration_seconds": 0.04057140000077197,
+      "checks": {
+        "expected_memory_retrieved": true,
+        "source_event_matches_memory": true
+      },
+      "metrics": {
+        "memory_recall_at_k": 1.0,
+        "memory_precision_at_k": 0.5,
+        "source_accuracy": 1.0,
+        "k": 2
+      },
+      "error": null
+    }
+  ],
+  "gate_results": {
+    "task_success_rate": true,
+    "duplicate_actions": true,
+    "recovery_accuracy": true,
+    "memory_recall_at_k": true,
+    "memory_precision_at_k": true,
+    "source_accuracy": true,
+    "p95_latency_seconds": true
+  },
+  "passed": true
+}

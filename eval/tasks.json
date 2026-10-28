@@ -1,0 +1,24 @@
+{
+  "suite": "autonomous-ai-p8-v1",
+  "description": "Deterministic regression replay for persistence, recovery, authorization, model boundary, and evidence retrieval.",
+  "tasks": [
+    {"id": "restart_restore", "requirement": "state and event survive reopening the database"},
+    {"id": "idempotency_no_duplicate", "requirement": "retrying the same event does not duplicate it"},
+    {"id": "timeout_is_bounded", "requirement": "model timeout terminates within the configured retry budget"},
+    {"id": "cancel_stops_before_plan", "requirement": "external cancel during observation prevents planning"},
+    {"id": "permission_denial_no_action", "requirement": "denied approval causes zero tool side effects"},
+    {"id": "model_adapter_switch", "requirement": "two provider adapters satisfy the same planner contract"},
+    {"id": "backup_restore", "requirement": "SQLite backup restores committed state and event history"},
+    {"id": "memory_retrieval_provenance", "requirement": "expected memory is retrieved with its correct source event"}
+  ],
+  "gates": {
+    "task_success_rate_min": 1.0,
+    "duplicate_actions_max": 0,
+    "recovery_accuracy_min": 1.0,
+    "memory_recall_at_k_min": 1.0,
+    "memory_precision_at_k_min": 0.5,
+    "source_accuracy_min": 1.0,
+    "p95_latency_seconds_max": 10.0,
+    "model_cost_usd": null
+  }
+}
