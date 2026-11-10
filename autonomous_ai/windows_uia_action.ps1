@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+try {
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -18,7 +19,7 @@ $requestJson = $inputReader.ReadToEnd()
 $inputReader.Dispose()
 $request = $requestJson | ConvertFrom-Json
 $hwnd = [ForegroundActionWindow]::GetForegroundWindow()
-if ($hwnd -eq [IntPtr]::Zero) { throw 'No foreground window is available.' }
+if ($hwnd -eq [IntPtr]::Zero) { $script:FailureCode = 'foreground_mismatch'; throw 'refused' }
 $titleBuffer = New-Object System.Text.StringBuilder 1024
 [void][ForegroundActionWindow]::GetWindowText($hwnd, $titleBuffer, $titleBuffer.Capacity)
 [uint32]$processId = 0
@@ -29,11 +30,11 @@ try {
     $fingerprint = [BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($fingerprintText))).Replace('-', '').ToLowerInvariant().Substring(0, 16)
 } finally { $sha.Dispose() }
 if ($fingerprint -cne [string]$request.window_fingerprint) {
-    throw 'Foreground window changed since observation; refusing action.'
+    $script:FailureCode = 'foreground_mismatch'; throw 'refused'
 }
 
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-if ($null -eq $root) { throw 'UI Automation could not access the foreground window.' }
+if ($null -eq $root) { $script:FailureCode = 'target_not_found_or_ambiguous'; throw 'refused' }
 $matches = New-Object System.Collections.Generic.List[object]
 $queue = New-Object System.Collections.Generic.Queue[object]
 $queue.Enqueue($root)
@@ -55,25 +56,27 @@ while ($queue.Count -gt 0 -and $matches.Count -lt 2) {
         }
     } catch { }
 }
-if ($matches.Count -ne 1) { throw 'Target must resolve to exactly one foreground, non-password Edit control.' }
+if ($matches.Count -ne 1) { $script:FailureCode = 'target_not_found_or_ambiguous'; throw 'refused' }
 $target = $matches[0]
-if (-not $target.Current.IsEnabled) { throw 'Target Edit control is disabled.' }
+if (-not $target.Current.IsEnabled) { $script:FailureCode = 'target_disabled'; throw 'refused' }
 $pattern = $null
 if (-not $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-    throw 'Target Edit control does not support ValuePattern.'
+    $script:FailureCode = 'value_pattern_unavailable'; throw 'refused'
 }
-if ($pattern.Current.IsReadOnly) { throw 'Target Edit control is read-only.' }
+if ($pattern.Current.IsReadOnly) { $script:FailureCode = 'target_read_only'; throw 'refused' }
 
 $desired = [string]$request.value
 $pattern.SetValue($desired)
 # Read back independently from the control after the write. Never click/submit the form.
 $verifiedValue = [string]$pattern.Current.Value
-if ($verifiedValue -cne $desired) { throw 'Target value did not match after write; no retry was attempted.' }
+if ($verifiedValue -cne $desired) { $script:FailureCode = 'readback_mismatch'; throw 'refused' }
 $valueBytes = [System.Text.Encoding]::UTF8.GetBytes($desired)
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try { $valueHash = [BitConverter]::ToString($sha.ComputeHash($valueBytes)).Replace('-', '').ToLowerInvariant() }
 finally { $sha.Dispose() }
 $result = @{
+    protocol_version = 1
+    status = 'success'
     action_id = [string]$request.action_id
     verified = $true
     value_sha256 = $valueHash
@@ -82,3 +85,15 @@ $result = @{
 }
 $json = $result | ConvertTo-Json -Depth 4 -Compress
 [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
+} catch {
+    $code = $script:FailureCode
+    if ($code -notin @('foreground_mismatch','target_not_found_or_ambiguous','target_disabled',
+            'value_pattern_unavailable','target_read_only','readback_mismatch',
+            'helper_timeout','helper_cancelled','helper_start_failed','helper_protocol_invalid')) {
+        $code = 'helper_failed_unknown'
+    }
+    $failure = @{ protocol_version = 1; status = 'error'; error_code = $code }
+    $json = $failure | ConvertTo-Json -Compress
+    [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
+    exit 1
+}

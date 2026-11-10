@@ -7,10 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from autonomous_ai.contracts import ModelError, ModelTimeout
+from autonomous_ai.contracts import ModelError, ModelOutputError, ModelRequest, ModelResponse, ModelTimeout
 from autonomous_ai.desktop import ObservationError
 from autonomous_ai.goals import GoalKind, GoalManager, GoalStatus, InvalidGoalTransition
-from autonomous_ai.runtime import AgentRuntime, RuntimeAction, RuntimeDecision
+from autonomous_ai.runtime import (AgentRuntime, GoalRunLeaseHeld, ModelRuntimePlanner,
+    RUNTIME_DECISION_SCHEMA, RuntimeAction, RuntimeDecision)
 from autonomous_ai.store import SQLiteStore
 
 
@@ -79,6 +80,71 @@ class RuntimeTests(unittest.TestCase):
         runtime = AgentRuntime(store, goals, observer, planner, (tool,) if tool else (), poll_interval=0.001)
         return goals, observer, runtime
 
+    def test_note_model_done_and_existing_file_cannot_complete(self):
+        (Path(self.temp.name) / "already.md").write_text("existing file", encoding="utf-8")
+        with SQLiteStore(self.db_path) as store:
+            goals, _, runtime = self.setup_runtime(store,
+                ScriptedPlanner([RuntimeDecision("Already exists", True)]))
+            goals.create("note-done", "Create note", kind=GoalKind.NOTE)
+            result = runtime.run("note-done")
+            self.assertEqual("note_verification_required", result.termination_reason)
+            self.assertEqual(GoalStatus.AWAITING_CONFIRMATION.value, result.status)
+            self.assertEqual(0, result.tool_calls_used)
+
+    def test_note_cannot_execute_another_registered_tool(self):
+        tool = FakeTool()
+        with SQLiteStore(self.db_path) as store:
+            goals, _, runtime = self.setup_runtime(store, ScriptedPlanner([
+                RuntimeDecision("write", False, RuntimeAction(tool.name, {"value": "x"}))]), tool)
+            goals.create("note-wrong-tool", "Create note", kind=GoalKind.NOTE)
+            result = runtime.run("note-wrong-tool", approve_action=lambda *_: True)
+            self.assertEqual("note_tool_not_allowed", result.termination_reason)
+            self.assertEqual([], tool.calls)
+            self.assertEqual(0, result.tool_calls_used)
+
+    def test_note_manual_approval_completes_after_durable_verified_write(self):
+        from autonomous_ai.notes import WorkspaceCreateNoteTool, NotesRepository
+        content = "笔" * 16000
+        with SQLiteStore(self.db_path) as store:
+            tool = WorkspaceCreateNoteTool(store, Path(self.temp.name) / "notes")
+            goals, _, runtime = self.setup_runtime(store, ScriptedPlanner([
+                RuntimeDecision("write note", False, RuntimeAction(tool.name,
+                    {"filename": "complete.md", "content": content}))]), tool)
+            goals.create("note-write", "Create note", kind=GoalKind.NOTE)
+            result = runtime.run("note-write", approve_action=lambda *_: True)
+            self.assertEqual(GoalStatus.COMPLETED.value, result.status)
+            action = store.get_state("runtime:note-write")[0]["last_action"]
+            self.assertEqual("verified", action["status"])
+            self.assertEqual(result.action_id, action["action_id"])
+            events = [event.event_type for event in store.list_events()]
+            self.assertIn("runtime.action_verified", events)
+        with SQLiteStore(self.db_path) as store:
+            self.assertEqual(GoalStatus.COMPLETED, GoalManager(store).get("note-write").status)
+            self.assertEqual(content, NotesRepository(store, Path(self.temp.name) / "notes")
+                             .read_note(result.action_id)["content"])
+
+    def test_note_verification_checkpoint_failure_cannot_report_completion(self):
+        from unittest.mock import patch
+        from autonomous_ai.notes import WorkspaceCreateNoteTool
+        with SQLiteStore(self.db_path) as store:
+            tool = WorkspaceCreateNoteTool(store, Path(self.temp.name) / "notes")
+            goals, _, runtime = self.setup_runtime(store, ScriptedPlanner([
+                RuntimeDecision("write", False, RuntimeAction(tool.name,
+                    {"filename": "checkpoint.md", "content": "body"}))]), tool)
+            goals.create("note-checkpoint", "Create note", kind=GoalKind.NOTE, max_cycles=1)
+            original = runtime._checkpoint
+            def fail_verified(goal_id, update, event_type, payload):
+                if event_type == "runtime.action_verified":
+                    raise OSError("simulated durable write failure")
+                return original(goal_id, update, event_type, payload)
+            with patch.object(runtime, "_checkpoint", side_effect=fail_verified):
+                with self.assertRaises(OSError):
+                    runtime.run("note-checkpoint", approve_action=lambda *_: True)
+            self.assertNotEqual(GoalStatus.COMPLETED, goals.get("note-checkpoint").status)
+            self.assertEqual("prepared", store.get_state("runtime:note-checkpoint")[0]["last_action"]["status"])
+            # Tool recovery reopens and verifies durable metadata; no second write/model call.
+            self.assertEqual(GoalStatus.COMPLETED.value, runtime.run("note-checkpoint").status)
+
     def test_structured_decision_normalizes_local_model_zero_wait_sentinel(self):
         parsed = RuntimeDecision.parse(json.dumps({"summary": "done", "done": True,
             "wait_seconds": 0, "action": None}))
@@ -87,6 +153,122 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ModelError):
             RuntimeDecision.parse(json.dumps({"summary": "invalid wait", "done": False,
                 "wait_seconds": 0, "action": None}))
+
+    def test_note_planner_schema_requires_one_registered_note_action(self):
+        from autonomous_ai.notes import WorkspaceCreateNoteTool
+        class CaptureModel:
+            request = None
+            def generate(self, request):
+                self.request = request
+                return ModelResponse(request.request_id, json.dumps({"summary": "Create note",
+                    "done": False, "wait_seconds": None, "action": {"tool": "workspace_create_note",
+                    "arguments": {"filename": "fixture.md", "content": "fixture"}}}), "fixture", "test")
+        with SQLiteStore(self.db_path) as store:
+            goal = GoalManager(store).create("schema-note", "Create fixture note", kind=GoalKind.NOTE)
+            tool = WorkspaceCreateNoteTool(store, Path(self.temp.name) / "notes")
+            model = CaptureModel()
+            decision = ModelRuntimePlanner(model).plan(goal, "workspace_notes", "Available", (), (tool,), None)
+            self.assertEqual("workspace_create_note", decision.action.tool)
+            schema = model.request.json_schema
+            self.assertNotIn("oneOf", schema)
+            self.assertEqual({"const": False}, schema["properties"]["done"])
+            self.assertEqual({"type": "null"}, schema["properties"]["wait_seconds"])
+            fields = schema["properties"]["action"]["properties"]
+            self.assertEqual({"const": "workspace_create_note"}, fields["tool"])
+            self.assertEqual(tool.arguments_schema, fields["arguments"])
+            self.assertFalse(fields["arguments"]["additionalProperties"])
+            self.assertFalse((Path(self.temp.name) / "notes").exists())
+        self.assertEqual({"type": "string", "minLength": 1},
+            RUNTIME_DECISION_SCHEMA["oneOf"][1]["properties"]["action"]["properties"]["tool"])
+
+    def test_runtime_planner_sends_schema_and_accepts_strict_json_only(self):
+        decision_json = json.dumps({"summary": "fixture complete", "done": True,
+                                    "wait_seconds": None, "action": None})
+
+        class CapturingModel:
+            def __init__(self):
+                self.request = None
+
+            def generate(self, request: ModelRequest) -> ModelResponse:
+                self.request = request
+                return ModelResponse(request.request_id, decision_json, "fixture", "test")
+
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            goal = goals.create("structured-plan", "Report fixture state", max_cycles=1,
+                                max_tool_calls=0)
+            model = CapturingModel()
+            decision = ModelRuntimePlanner(model).plan(goal, "synthetic", "fixture only",
+                                                       (), (), None)
+        self.assertTrue(decision.done)
+        self.assertEqual(RUNTIME_DECISION_SCHEMA, model.request.json_schema)
+        self.assertIn("Return only one JSON object", model.request.system_prompt)
+        branches = RUNTIME_DECISION_SCHEMA["oneOf"]
+        self.assertEqual(3, len(branches))
+        for branch in branches:
+            self.assertEqual({"summary", "done", "wait_seconds", "action"},
+                             set(branch["properties"]))
+            self.assertEqual({"summary", "done", "wait_seconds", "action"},
+                             set(branch["required"]))
+            self.assertFalse(branch["additionalProperties"])
+        done_fields = branches[0]["properties"]
+        self.assertEqual({"const": True}, done_fields["done"])
+        self.assertEqual({"type": "null"}, done_fields["wait_seconds"])
+        self.assertEqual({"type": "null"}, done_fields["action"])
+        action_fields = branches[1]["properties"]
+        self.assertEqual({"const": False}, action_fields["done"])
+        self.assertEqual({"type": "null"}, action_fields["wait_seconds"])
+        self.assertEqual({"type": "object", "additionalProperties": False,
+            "properties": {"tool": {"type": "string", "minLength": 1},
+                           "arguments": {"type": "object"}},
+            "required": ["tool", "arguments"]}, action_fields["action"])
+        wait_fields = branches[2]["properties"]
+        self.assertEqual({"const": False}, wait_fields["done"])
+        self.assertEqual({"type": "number", "exclusiveMinimum": 0, "maximum": 300},
+                         wait_fields["wait_seconds"])
+        self.assertEqual({"type": "null"}, wait_fields["action"])
+
+        invalid_variants = (
+            "<think>considering fixture</think>\n" + decision_json,
+            "Here is the result: " + decision_json,
+            "```json\n" + decision_json + "\n```",
+            decision_json + "\n" + decision_json,
+            decision_json[:-1] + ', "tool":"unsafe"}',
+            json.dumps({"summary": "conflicting decision", "done": True,
+                        "wait_seconds": None, "action": {"tool": "unsafe", "arguments": {}}}),
+        )
+        for response in invalid_variants:
+            with self.subTest(response_kind=response[:24]), self.assertRaises(ModelOutputError):
+                RuntimeDecision.parse(response)
+
+    def test_cognitive_only_planner_schema_removes_action_branch(self):
+        class CapturingModel:
+            request = None
+
+            def generate(self, request):
+                self.request = request
+                return ModelResponse(request.request_id, json.dumps({
+                    "summary": "wait for next cycle", "done": False,
+                    "wait_seconds": 60, "action": None}), "fixture", "test")
+
+        with SQLiteStore(self.db_path) as store:
+            goal = GoalManager(store).create("cognitive-schema", "No tools",
+                kind=GoalKind.EXPLORATION, max_tool_calls=0)
+            model = CapturingModel()
+            decision = ModelRuntimePlanner(model, allow_actions=False).plan(
+                goal, "durable_goal_metadata", "metadata", (), (), None)
+        self.assertEqual(60, decision.wait_seconds)
+        branches = model.request.json_schema["oneOf"]
+        self.assertEqual(2, len(branches))
+        self.assertEqual(({"const": True}, {"const": False}),
+                         (branches[0]["properties"]["done"],
+                          branches[1]["properties"]["done"]))
+        self.assertTrue(all(branch["properties"]["action"] == {"type": "null"}
+                            for branch in branches))
+        self.assertIn("No tool actions are available", model.request.user_prompt)
+        self.assertIn("no action authority", model.request.system_prompt)
+        with self.assertRaises(ValueError):
+            ModelRuntimePlanner(model, allow_actions=1)
 
     def test_model_usage_is_recorded_as_noncontent_planning_metadata(self):
         usage = {"prompt_tokens": 24, "completion_tokens": 12, "total_tokens": 36}
@@ -333,6 +515,62 @@ class RuntimeTests(unittest.TestCase):
             goals.consume_cycle("commit", command_id="cycle-1")
             exhausted = goals.consume_cycle("commit", command_id="cycle-2")
             self.assertEqual(GoalStatus.BUDGET_EXHAUSTED, exhausted.status)
+
+    def test_one_cycle_dispatch_yields_without_resuming_suspended_goals(self):
+        planner = ScriptedPlanner([
+            RuntimeDecision("one bounded cycle", False, wait_seconds=10),
+            RuntimeDecision("second cycle complete", True),
+        ])
+        with SQLiteStore(self.db_path) as store:
+            goals, _observer, runtime = self.setup_runtime(store, planner)
+            goals.create("bounded-dispatch", "Run one cycle at a time", max_cycles=3)
+            first = runtime.run("bounded-dispatch", max_cycles_per_run=1)
+            self.assertEqual("scheduled_wait", first.termination_reason)
+            goals.wake("bounded-dispatch", command_id="wake", force=True)
+            second = runtime.run("bounded-dispatch", max_cycles_per_run=1)
+            self.assertEqual(GoalStatus.COMPLETED.value, second.status)
+
+            goals.create("paused-dispatch", "Remain paused")
+            goals.transition("paused-dispatch", GoalStatus.PAUSED, command_id="pause")
+            paused = runtime.run("paused-dispatch", resume_suspended=False)
+            self.assertEqual("suspended_paused", paused.termination_reason)
+            self.assertEqual(GoalStatus.PAUSED, goals.get("paused-dispatch").status)
+
+    def test_external_stop_after_planning_prevents_plan_checkpoint_and_action(self):
+        tool = FakeTool()
+        planner = ScriptedPlanner([RuntimeDecision("would edit", False,
+            RuntimeAction(tool.name, {"value": "never"}))])
+        checks = 0
+
+        def stop_after_planning():
+            nonlocal checks
+            checks += 1
+            return checks >= 4
+
+        with SQLiteStore(self.db_path) as store:
+            goals, _observer, runtime = self.setup_runtime(store, planner, tool)
+            goals.create("external-stop", "Stop between planning and action")
+            result = runtime.run("external-stop", approve_action=lambda *_: True,
+                                 cancel_check=stop_after_planning)
+            self.assertEqual("external_stop", result.termination_reason)
+            self.assertEqual([], tool.calls)
+            self.assertNotIn("runtime.planned", [event.event_type for event in store.list_events()])
+
+    def test_goal_run_lease_prevents_manual_and_scheduler_overlap(self):
+        with SQLiteStore(self.db_path) as first_store, SQLiteStore(self.db_path) as second_store:
+            first_goals, _observer, first_runtime = self.setup_runtime(
+                first_store, ScriptedPlanner([RuntimeDecision("done", True)]))
+            first_goals.create("leased", "Only one runner may own this goal")
+            second_runtime = AgentRuntime(second_store, GoalManager(second_store),
+                ScriptedObserver(), ScriptedPlanner([RuntimeDecision("not reached", True)]))
+            first_runtime._acquire_goal_lease("leased", "first-owner", 60)
+            try:
+                with self.assertRaises(GoalRunLeaseHeld):
+                    second_runtime.run("leased")
+            finally:
+                first_runtime._release_goal_lease("leased", "first-owner")
+            result = second_runtime.run("leased")
+            self.assertEqual(GoalStatus.COMPLETED.value, result.status)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,12 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
-from autonomous_ai.goals import DemoGoalRunner, GoalManager, GoalStatus, InvalidGoalTransition
+from autonomous_ai.goals import (DemoGoalRunner, GoalControlGoalIdConflict,
+    GoalControlIdempotencyConflict, GoalControlInvalidRequest,
+    GoalControlInvalidTransition, GoalControlPreconditionFailed,
+    GoalKind, GoalManager, GoalStatus, InvalidGoalTransition)
 from autonomous_ai.store import SQLiteStore
 
 
@@ -16,6 +20,15 @@ class GoalManagerTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_note_kind_priority_survives_reopen(self):
+        with SQLiteStore(self.db_path) as store:
+            goal = GoalManager(store).create("note", "Create one note", kind=GoalKind.NOTE)
+            self.assertEqual(80, goal.priority)
+        with SQLiteStore(self.db_path) as store:
+            restored = GoalManager(store).get("note")
+            self.assertEqual(GoalKind.NOTE, restored.kind)
+            self.assertEqual(80, restored.priority)
 
     def test_goal_transition_rules_and_idempotent_creation(self) -> None:
         with SQLiteStore(self.db_path) as store:
@@ -105,6 +118,134 @@ class GoalManagerTests(unittest.TestCase):
             result = DemoGoalRunner(GoalManager(reopened)).run("g3", ("step-a",), attempts.append, verify=lambda _: False)
             self.assertEqual(GoalStatus.COMPLETED, result.status)
             self.assertEqual(["step-a"], attempts)
+
+    def test_checked_create_is_durable_idempotent_and_keeps_original_result(self) -> None:
+        request_id = str(uuid4())
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            first = goals.create_checked("dashboard-goal", "Dashboard task",
+                request_id=request_id, max_cycles=2, max_tool_calls=0)
+            self.assertEqual("accepted", first["status"])
+            self.assertEqual(1, first["version"])
+            self.assertEqual(0, first["max_tool_calls"])
+            self.assertEqual(request_id, first["event_id"])
+
+            goals.transition("dashboard-goal", GoalStatus.IN_PROGRESS,
+                             command_id="later-change")
+
+        with SQLiteStore(self.db_path) as reopened:
+            goals = GoalManager(reopened)
+            replay = goals.create_checked("dashboard-goal", "Dashboard task",
+                request_id=request_id, max_cycles=2, max_tool_calls=0)
+            self.assertEqual("replayed", replay["status"])
+            self.assertEqual("accepted", replay["original_status"])
+            self.assertEqual(1, replay["version"])
+            self.assertEqual(2, len(reopened.list_events()))
+
+            with self.assertRaises(GoalControlIdempotencyConflict):
+                goals.create_checked("different-goal", "Dashboard task",
+                    request_id=request_id, max_cycles=2, max_tool_calls=0)
+            with self.assertRaises(GoalControlIdempotencyConflict):
+                goals.create_checked("dashboard-goal", "Changed payload",
+                    request_id=request_id, max_cycles=2, max_tool_calls=0)
+            with self.assertRaises(GoalControlGoalIdConflict):
+                goals.create_checked("dashboard-goal", "Changed payload",
+                    request_id=str(uuid4()), max_cycles=2, max_tool_calls=0)
+
+    def test_goal_list_ignores_dashboard_receipt_namespace(self) -> None:
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            goals.create_checked("listed-goal", "Listed task",
+                request_id=str(uuid4()), max_cycles=2, max_tool_calls=0)
+            self.assertEqual(["listed-goal"], [goal.goal_id for goal in goals.list()])
+
+    def test_goal_list_includes_only_canonical_note_workflow_aggregates(self) -> None:
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            workflow_id = str(uuid4())
+            workflow_goal_id, workflow_record = goals.build_note_workflow_state(workflow_id)
+            store.update_state(f"goal:{workflow_goal_id}", workflow_record,
+                event_type="test.authorized_note_workflow", event_payload={})
+            for key, goal_id, kind in (
+                ("goal:note-workflow:not-a-uuid", "note-workflow:not-a-uuid", "note_workflow"),
+                (f"goal:note-workflow:{str(uuid4()).upper()}", "note-workflow:mismatch", "note_workflow"),
+                (f"goal:note-workflow:{str(uuid4())}:child", "note-workflow:child", "note_workflow"),
+                (f"goal:dashboard-control-receipt:{uuid4()}", "receipt-correlation", "note_workflow"),
+            ):
+                store.update_state(key, {**workflow_record, "goal_id": goal_id, "kind": kind},
+                    event_type="test.nested_goal_namespace", event_payload={})
+            listed = goals.list()
+            self.assertEqual([workflow_goal_id], [goal.goal_id for goal in listed])
+            self.assertEqual(GoalKind.NOTE_WORKFLOW, listed[0].kind)
+
+    def test_checked_create_noop_and_request_id_validation(self) -> None:
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            goals.create("existing", "Same goal")
+            no_op = goals.create_checked("existing", "Same goal",
+                request_id=str(uuid4()))
+            self.assertEqual("no_op", no_op["status"])
+            self.assertEqual(1, no_op["version"])
+            for invalid in ("", "NOT-A-UUID", str(uuid4()).upper()):
+                with self.subTest(request_id=invalid), self.assertRaises(GoalControlInvalidRequest):
+                    goals.create_checked("new-goal", "Task", request_id=invalid)
+            with self.assertRaises(GoalControlInvalidRequest):
+                goals.create_checked("contains space", "Task", request_id=str(uuid4()))
+
+    def test_checked_pause_cancel_preconditions_noops_and_replay(self) -> None:
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            created = goals.create("controlled", "Control me")
+            request_id = str(uuid4())
+            paused = goals.pause_checked("controlled", request_id=request_id,
+                expected_version=created.version, expected_status=GoalStatus.PENDING)
+            self.assertEqual("accepted", paused["status"])
+            self.assertEqual(GoalStatus.PAUSED.value, paused["goal_status"])
+            replay = goals.pause_checked("controlled", request_id=request_id,
+                expected_version=created.version, expected_status=GoalStatus.PENDING)
+            self.assertEqual("replayed", replay["status"])
+            self.assertEqual(paused["version"], replay["version"])
+
+            paused_goal = goals.get("controlled")
+            no_op = goals.pause_checked("controlled", request_id=str(uuid4()),
+                expected_version=paused_goal.version, expected_status=GoalStatus.PAUSED)
+            self.assertEqual("no_op", no_op["status"])
+            self.assertEqual(paused_goal.version, no_op["version"])
+
+            cancelled = goals.cancel_checked("controlled", request_id=str(uuid4()),
+                expected_version=paused_goal.version, expected_status=GoalStatus.PAUSED)
+            self.assertEqual("accepted", cancelled["status"])
+            cancelled_again = goals.cancel_checked("controlled", request_id=str(uuid4()),
+                expected_version=cancelled["version"], expected_status=GoalStatus.CANCELLED)
+            self.assertEqual("no_op", cancelled_again["status"])
+            with self.assertRaises(GoalControlPreconditionFailed):
+                goals.pause_checked("controlled", request_id=str(uuid4()),
+                    expected_version=paused_goal.version, expected_status=GoalStatus.PAUSED)
+
+    def test_checked_wake_requires_due_waiting_goal_and_uses_woken_event(self) -> None:
+        with SQLiteStore(self.db_path) as store:
+            goals = GoalManager(store)
+            goals.create("wakeable", "Wake me")
+            goals.transition("wakeable", GoalStatus.IN_PROGRESS, command_id="start")
+            future = goals.wait_until("wakeable", datetime.now(timezone.utc) + timedelta(minutes=5),
+                                      command_id="future-wait")
+            event_count = len(store.list_events())
+            with self.assertRaises(GoalControlInvalidTransition):
+                goals.wake_checked("wakeable", request_id=str(uuid4()),
+                    expected_version=future.version, expected_status=GoalStatus.WAITING)
+            self.assertEqual(event_count, len(store.list_events()))
+
+            goals.wake("wakeable", command_id="test-force-ready", force=True)
+            due = goals.wait_until("wakeable", datetime.now(timezone.utc) - timedelta(seconds=1),
+                                   command_id="due-wait")
+            result = goals.wake_checked("wakeable", request_id=str(uuid4()),
+                expected_version=due.version, expected_status=GoalStatus.WAITING)
+            self.assertEqual("accepted", result["status"])
+            self.assertEqual(GoalStatus.IN_PROGRESS.value, result["goal_status"])
+            self.assertEqual("goal.woken", store.list_events()[-1].event_type)
+            with self.assertRaises(GoalControlInvalidTransition):
+                goals.wake_checked("wakeable", request_id=str(uuid4()),
+                    expected_version=result["version"], expected_status=GoalStatus.IN_PROGRESS)
 
 
 if __name__ == "__main__":

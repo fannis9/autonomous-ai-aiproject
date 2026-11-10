@@ -1,0 +1,29 @@
+# M21 controller integration — 2026-11-03
+
+Scope: reminder/todo delivery under M21_REMINDERS_APPROVAL.md, original aiproject only. Three module deliveries reviewed: m21-reminders-backend.md, m21-reminders-runtime.md and m21-reminders-dashboard.md. Controller did service/UI integration and reviewed actual state/evidence; module implementation remained delegated.
+
+## Live feature evidence
+
+Dashboard was restarted on 8765 after M20 action completion; note catalog/body survived. Autonomy was initially stopped, and the Web correctly showed reminder worker unavailable. Explicit signed preview displayed local UTC+08:00 and UTC; confirm created reminder 29696447-cc51-4b4e-91c5-410bfc1273e1 due 2026-11-02T16:07:00Z. Its create receipt 0d5758dc-2302-44d2-8608-0b8c0a95b80d is durable. It stayed scheduled with zero fire events while overdue/offline despite page refresh.
+
+Controller closed the only agent-owned page, explicitly resumed/restarted original autonomy, then inspected SQLite from an independent Python process. Worker parent 6cb7d533-a3e0-416b-8ed7-4c8aac7d90aa was running and fired this overdue reminder at 16:08:44.469357Z, exactly one deterministic fire event. Reopened Web displayed fired/pending acknowledgement; explicit acknowledgement returned durable receipt 445117ff-367b-409a-a3ac-ba19781ea8bd, version3. This proves inbox catch-up while the page was closed, not OS notification or proof the human saw it.
+
+Running-time reminder 47c63e68-43a9-4ea6-826e-58874b16789c was explicitly created via Web for 16:12:00Z; actual fired_at=16:12:00.379347Z (0.379347-second delay), one fire event. Controller viewed and acknowledged it (receipt dff36090-ee43-456e-ba55-2d849fbcab97). Undated todo 69f77c21-c985-4654-a7df-e0cd6fb6cb26 was created and completed via Web, acknowledged/version2 with zero fire events. Future reminder a7b3646c-70de-4298-8a90-e53dfe13d85c due16:13Z was explicitly created then cancelled, version2 and zero fire events at the recorded check. These are synthetic acceptance records, retained for review.
+
+Independent deployed HTTP check confirms public /api/snapshot omits reminder titles/list. Authenticated Web lists them. No external sending, OS toast, cloud model, new permissions or desktop actions were involved. Local cloud/reflection/internal-goal creation flags remain disabled for this run. Historical uncertain desktop action remains untouched.
+
+## Found and corrected issues
+
+- Real Web creation initially persisted successfully but showed unknown result. Controller located undefined refresh(true) after receipt success; Dashboard owner changed it to actual loadSnapshot and separated receipt success from refresh failure. Node now covers confirmed receipt + refresh failure. Subsequent real acknowledge/create/todo/cancel flows displayed correct durable receipts; no duplicate creation/replay was used to repair the display.
+- First controller combined 139-test run completed with one fixture timeout (40.146s). Runtime owner diagnosed the test mistaking best-effort telemetry CAS publication for worker liveness under 20ms parent heartbeats. The fixture now observes a real paused repository tick, still asserts durable scheduled→fired once, and uses a non-expiry-focused lease. Requested predecessor69 and lifecycle21 checks passed. Core gates unchanged.
+- Second combined run was interrupted after an actual pre-existing concurrent new-database migration race: two constructors used a stale pre-lock user_version and attempted CREATE TABLE skills twice. Disposable test databases only; production v3 was untouched. A failed timer could also hang its test. Controller authorized the bounded migration fix (M21_MIGRATION_RACE_APPROVAL.md) and separate timer-error propagation. Final combined gate remains open until these fixes are reviewed and checked.
+
+## Final Stage 1 gate
+
+The controller reviewed the migration and timer fixes, then ran `python -m unittest tests.test_store tests.test_notes tests.test_notes_integration tests.test_reminders tests.test_runtime tests.test_action_approval tests.test_autonomy tests.test_goals tests.test_dashboard tests.test_autonomy_cli_injection tests.test_cli_notes tests.test_cli_reminders -q`: 157 passed in 38.657 seconds. `python -m unittest tests.test_reminders_dashboard -q` passed three in 1.092 seconds. `node tests/test_reminders_ui.cjs`, `node tests/test_action_confirmation_ui.cjs`, `node --check autonomous_ai/dashboard_static/app.js`, and `git diff --check` passed; Git emitted only line-ending warnings. The migration agent's 17 focused store cases are included in the combined run. Earlier failed/interrupted runs remain recorded above.
+
+After stopping only the controller-owned services and restarting them with the updated code, a separate read-only SQLite process found the two fired reminders acknowledged at version 3 with exactly one fire event each; the undated todo acknowledged at version 2 with zero fire events; and the cancelled reminder cancelled at version 2 with zero fire events after its due instant. The worker was running under a fresh parent and reported zero new fires. The user-approved note still had the exact body, SHA-256 `e04d696fcbf428aa0b4f4c59e4973da22b14c26aedff97802d083d2ede72f99a`, and one matching file. A public Dashboard snapshot contained no reminder list. This closes the bounded Stage 1 integration gate.
+
+## Remaining broader acceptance
+
+No Stage 2–6 completion claim or unattended production claim. The services running at final restart later stopped during the user's pause; this historical acceptance does not assert they are currently listening. Web screenshots are under work/m20/. The startup-transition concern was rechecked: current lifecycle atomically publishes running/paused before worker launch, so no production startup-race finding is asserted.

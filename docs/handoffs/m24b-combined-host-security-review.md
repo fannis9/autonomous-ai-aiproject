@@ -1,0 +1,78 @@
+# M24B unified assistant-run host — security architecture review
+
+- Date: 2026-11-03
+- Owner: Module 08 — safety/integration
+- Recommendation: **Prefer a unified assistant-run host only as a separately approved product/host migration, with strict scheduler-thread ownership. Keep the scheduler-owned named-pipe design as the compatible fallback if processes remain separate.**
+- Status: architecture pre-review only; no code, interface, service, or clipboard operation authorized
+
+## Scope and current architecture
+
+Reviewed root `AGENTS.md`, `docs/handoffs/m24b-volatile-bridge-design.md`, the M24B clipboard core and core-review handoffs, and current autonomy, Dashboard, and ModuleHost composition.
+
+Today `autonomy-run` owns `PersistentAutonomyService`; that service starts supervisor and scheduler workers as separate threads. The scheduler worker constructs `AgentRuntime` and `ActionApprovalService`, which keeps pending action arguments in its process-local map. The `dashboard` CLI command launches a separate loopback `ThreadingHTTPServer` process. Dashboard handler threads authenticate browser requests, call Dashboard services, and open short-lived database contexts. `ModuleHost` is a private in-process module lifecycle component and is not a Dashboard/autonomy broker; its current optional Conversation module can be disabled independently.
+
+The bridge design recommends a scheduler-owned same-user named pipe because it preserves the current process split. Its documented hard gate is not met today: Dashboard and autonomy can be launched independently, with no trusted launcher relation proving the expected Dashboard process instance. A same-user pipe ACL alone cannot authenticate which same-user process is the trusted Dashboard client.
+
+## Recommendation and trade-off
+
+For the **current two-process deployment**, do not deploy a clipboard pipe until a trusted launcher/process-pairing mechanism is specified and tested. If the product is ready to migrate to one assistant-run host, a unified host can remove that peer-authentication problem and keep the volatile request beside the scheduler, but it is a host/lifecycle migration and needs separate controller approval. It is not a small bridge implementation.
+
+The unified-host route is acceptable only if HTTP threads remain request/UI threads: they may validate and enqueue narrowly typed messages, but may not call `WindowsClipboardAdapter`, `AgentRuntime`, goal-budget methods, approval execution, or the native API. A scheduler-owned actor/queue must serialize proposal, confirmation, claim, durable prepared marker, budget consumption and the one clipboard operation. Merely placing Dashboard and autonomy objects in one process does not provide a security boundary; it can increase the impact of a Dashboard route or handler bug by making scheduler authority reachable in the same address space.
+
+Do not choose a Dashboard-local executor as a shortcut. The separate Dashboard process has no scheduler-owned active goal, lease, budget, prepared marker, or recovery state. It must not gain a fallback clipboard writer when autonomy is absent, paused, stopped, lease-stale, or its clipboard capability is disabled.
+
+## Hard security gates for a unified host
+
+1. **Narrow capability, no ambient runtime reference.** Dashboard construction must receive only a small immutable bridge façade that accepts bounded request/confirm/status messages and returns bounded review/status values. Do not give Dashboard handlers a `PersistentAutonomyService`, scheduler, `AgentRuntime`, `ActionApprovalService`, `GoalManager`, `SQLiteStore`, clipboard adapter, or arbitrary callback. Do not expose those through module service bindings or a general application registry. Python in-process object separation is an architectural guard, not OS isolation; document the residual same-process trust.
+
+2. **Scheduler-thread execution only.** HTTP handler threads never perform native clipboard calls or commit action transitions directly. They enqueue one bounded immutable message to the scheduler-owned bridge actor and wait only for a bounded response. The scheduler actor rechecks lifecycle/scheduler leases, request/action/goal binding, expiry, exact content digest/counts, confirmation/attestation, budget, and single-use state at each authority boundary. Concurrent confirms and duplicate IDs are rejected atomically. One pending clipboard proposal at a time; bounded queue capacity, with busy rejection and no disk or unbounded queue.
+
+3. **Volatile plaintext stays narrowly owned.** Canonical text may exist in Dashboard request/preview memory briefly and in one scheduler-owned pending object through the approved call/readback. It must not enter SQLite/events, generic snapshots, logs, exception text, browser storage/history/URL, analytics, or module messages. Return full text only to the requesting authenticated preview UI, with `no-store`, literal `textContent`, and clear-on-close/reload/expiry/failure. Confirmation sends opaque IDs, digest/counts, attestation and a one-time challenge; it does not send replacement text. On host restart, volatile text/nonce disappear; pending review expires, and a durable prepared action becomes terminal uncertain, never replayed.
+
+4. **Confirm, consume, budget, prepare, mutate ordering.** Require separate explicit attestation that the user considers content non-sensitive and a fresh confirmation of the exact displayed canonical text, digest/counts, overwrite warning and local-app observability warning. On the scheduler actor, validate fresh lifecycle/lease and binding, consume exactly one approved budget unit according to the final contract, durably write the prepared/executing no-replay marker, then invoke `WindowsClipboardAdapter` exactly once. A confirmation or approval receipt is not success. Persist only the allowed metadata. Native success requires the core adapter's independent readback result; every failure/timeout after mutation start is uncertain and cannot be retried/restored.
+
+5. **Lifecycle and shutdown ordering.** Host start may admit clipboard requests only after autonomy lease acquisition and scheduler readiness. Pause, stop, lease loss, scheduler fault, host shutdown, or queue saturation must close admission and invalidate all unconsumed previews/confirmations. Stop order: revoke bridge admission; invalidate volatile pending bodies/nonces; let a currently prepared adapter return or hit its bounded caller deadline; preserve uncertain if execution crossed the mutation boundary; stop HTTP accepting new connections; join bounded HTTP/scheduler workers; then release lifecycle lease. Do not report clean shutdown or release authority while an action may still be executing without marking it uncertain. The core adapter's synchronous native calls cannot be interrupted; a stuck worker holds its process-wide clipboard lock. Keep this failure behavior explicit.
+
+6. **Module disable is not an authority switch.** Do not host the clipboard broker as a capability granted to the optional Conversation module or a plugin that can be independently stopped/quarantined. The broker belongs to the scheduler host lifecycle. Disabling Dashboard removes the UI/bridge admission surface; disabling or stopping the scheduler makes all clipboard requests unexecutable and must not route them to Dashboard-local execution. If a module-host composition is chosen later, prove that module revocation cannot leave a stale bridge handle or queued plaintext alive.
+
+7. **Independent Dashboard must degrade safely.** Preserve the current standalone `dashboard` command for its existing functions, but when it is not attached to the trusted combined host it must expose no clipboard preview/confirm/execute route and no clipboard adapter construction. Return a fixed unavailable/unsupported capability state; do not execute locally, read clipboard state, or forward requests to an arbitrary local pipe. Generic read-only action status may remain content-free. A pipe-only deployment must likewise fail closed until the trusted peer pairing condition is satisfied.
+
+8. **Host migration and trust review.** Unified hosting changes CLI composition, startup/readiness, ports, control token lifetime, shutdown and fault domain. The host must preserve loopback binding, Host/Origin/control-token checks, strict POST schemas, body bounds, no-store, and existing Dashboard handler caps. Do not equate same process with trusted browser; browser-to-HTTP authentication remains mandatory. Review whether conversation/model handlers gain access to scheduler memory or clipboard pending objects and ensure they cannot enumerate or retrieve them.
+
+## Comparison with named pipe
+
+| Property | Unified assistant-run host | Scheduler-owned same-user named pipe |
+|---|---|---|
+| Process trust | Avoids authenticating a separate Dashboard PID, but shares address space and increases impact of Dashboard code defects. Needs capability/actor confinement. | Preserves process separation. Requires current-user ACL **and** trusted Dashboard process-instance authentication, session/token checks, nonce and replay protection. Current CLI has no trusted launcher pairing. |
+| Plaintext movement | In-process bridge can transfer a bounded object directly to scheduler; easier to avoid IPC buffers, but must avoid copies/logging in concurrent handlers. | Explicit framed transfer over pipe; contents can stay volatile but pipe buffers and disconnect/replay handling add protocol risk. |
+| Execution authority | Scheduler actor must be sole writer; HTTP server thread cannot call core directly. | Scheduler pipe broker is sole writer; pipe server must marshal to scheduler owner rather than execute on accept thread. |
+| Failure domain | Dashboard HTTP failure can share process resources with autonomy; host crash drops both and volatile text. | Dashboard may fail independently; pipe disconnect invalidates preview; autonomy can continue. Runtime restart drops body and reconciles prepared as uncertain. |
+| Deployment fit | Requires approved change from separate `dashboard` and `autonomy-run` commands to one host/composition and lifecycle model. | Fits two processes after trusted launcher/client authentication exists. |
+| Recommendation | Preferred only if controller authorizes a deliberate unified host migration and review proves capability confinement. | Preferred when preserving two-process deployment; currently blocked on trustworthy process pairing. |
+
+The two designs share the same scheduler-owned approval, budget, prepared/no-replay, volatile-body and metadata-only requirements. Neither permits Dashboard to own the native write. An operator-only Dashboard executor is rejected as final runtime integration.
+
+## Minimum security and regression test matrix
+
+| Area | Cases | Required result |
+|---|---|---|
+| Thread/capability isolation | Multiple concurrent authenticated HTTP requests; calls from request thread; inspect injected dependencies | HTTP can only enqueue typed messages; adapter and runtime transitions execute on scheduler actor; Dashboard has no direct store/approval/core handle. |
+| Confirmation/binding | Exact preview; changed text/digest/count; missing attestation; expiry; stale goal/lifecycle/scheduler lease; duplicate/double confirm | One exact confirm consumes once; stale or altered requests produce zero native calls. |
+| Budget and no-replay | budget available/exhausted, concurrent claims, prepared marker commit failure, crash before/after marker, lost response | Exactly one budget unit and one prepared marker before any mutation; no replay after possible mutation; approval receipt alone never means verified. |
+| Volatile privacy | Sentinel through request, preview, confirm, success/failure, exception, snapshot, logs and crash/restart | Plaintext appears only in explicitly authorized volatile preview/core memory; never durable/logged/status; restart clears it. |
+| HTTP/Web | wrong/missing token, Host/Origin mismatch, GET/query, oversized/extra JSON, reload/close/late response, two tabs | Strict authenticated POST, bounds and no-store; stale/late content cleared; no browser storage/history or duplicate action. |
+| Lifecycle/shutdown | pause/stop/lease loss during preview, queue, prepared action, native call; Dashboard stop; scheduler fault; host shutdown | Admission closes; unconsumed plaintext invalidated; post-marker ambiguity uncertain; bounded joins do not falsely report safe completion or release authority early. |
+| Module disable/degradation | Conversation module disabled/quarantined; Dashboard disabled; standalone Dashboard without autonomy; scheduler not ready | No stale broker grants or plaintext queue; no local clipboard fallback; fixed unavailable state and zero native calls. |
+| Fault-domain behavior | HTTP exception, scheduler actor exception, host process crash, IPC equivalent disconnect | Fixed safe responses; no raw text in diagnostics; prepared work reconciles uncertain and cannot replay. |
+| Regression | existing standalone Dashboard auth/routes, action approval UI, autonomy pause/stop/lease tests, ModuleHost lifecycle tests | Existing behavior remains unchanged except clipboard capability is explicitly unavailable when no trusted integrated host is attached. |
+
+## Evidence, limits, and handoff
+
+- `m24b-volatile-bridge-design.md` currently recommends a scheduler-owned named pipe for the current two-process shape and explicitly notes trusted Dashboard peer pairing is not yet present. It allows an in-process bridge only if a later unified host keeps identical one-shot/lifecycle/metadata semantics.
+- `autonomy.py` runs scheduler and supervisor workers in separate threads under one lifecycle lease and has bounded joins that can report `join_timeout`; it does not currently host Dashboard.
+- `dashboard.py` uses `ThreadingHTTPServer` with up to 16 handler slots and bounded request timers. The Dashboard control service is a separate CLI process today. Its authenticated routes and store access are not an autonomy scheduler broker.
+- `module_host.py` implements revocable service handles for built-in modules but states that it has no production Dashboard composition. Clipboard authority must not be granted to the optional Conversation module.
+- The clipboard core returns metadata only and has a synchronous native-worker timeout limitation, reviewed in `m24b-clipboard-core-review.md`. Core-scope ACCEPT does not approve integration or live clipboard use.
+- No tests were run, no services were started/stopped, and no clipboard API was accessed for this architecture review.
+
+Goal/scope: compare a unified assistant-run host with the current named-pipe bridge for M24B and review Dashboard privilege, thread ownership, volatile body, confirmation/budget/prepared/no-replay, faults, shutdown, module disable, standalone Dashboard degradation, and regression tests. Modified file: `docs/handoffs/m24b-combined-host-security-review.md` only. Interface changes: none. Recommendation: unified host is a viable preferred migration only with scheduler actor confinement and separate host approval; otherwise retain named pipe after trusted Dashboard process pairing is solved. Known limits: no integrated host exists; current CLI/process topology is split; native clipboard remains unapproved. Cross-module impact if later approved: 02 runtime/host, 08 Dashboard, 05 clipboard core, 01 contract/controller. Decision needed: controller to choose and authorize a host migration or complete pipe pairing design. Recommended next step: keep all clipboard capability disabled until one architecture passes the listed thread, lifecycle, privacy and replay gates.

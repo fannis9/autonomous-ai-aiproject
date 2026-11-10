@@ -1,0 +1,73 @@
+# M23 — bounded local-file summary proposal
+
+Date: 2026-11-03
+Status: Architecture proposal only; controller approval required before shared interfaces or code change.
+
+## Goal and boundary
+
+Extend the accepted M22 `note_summary` workflow so a user can select one real local `.txt` or `.md` file in the Web UI, inspect the entire decoded source, authorize that exact content for the configured local model, review/edit the resulting full candidate, then independently approve one new note write through the existing `workspace_create_note` action flow. This closes the current Stage 2 gap where the 17-character test note summarized to identical content. It is one source file and one output note per workflow, not a file manager or batch organizer.
+
+M23 reuses M22's typed workflow, private draft/readback, local model runner, candidate editing and hash/version binding, save proposal, per-action approval, no-overwrite note tool, and verified completion. It replaces only source acquisition and source metadata/storage. It does not add a model-selected source/destination, directory scan, arbitrary server path, cloud routing, memory/skill injection, desktop automation, or approval bypass. Source-read authorization and destination-write approval remain two separate explicit user gates.
+
+## Proposed source selection and route
+
+Use a native browser `<input type="file" accept=".txt,.md,text/plain,text/markdown">` and let the user select one file. JavaScript reads only the selected `File` object and posts it to the loopback Dashboard. It never submits `File.path` or any client path (browsers do not provide a reliable real path). There is no server-side browse/list endpoint and no directory traversal.
+
+Proposed fixed route: `POST /api/note-workflows/source/import`, exact JSON `{workflow_id, request_id, filename, content_base64}`. It uses the existing loopback-only Dashboard, exact Host/Origin/control token, strict JSON parser, unique canonical Content-Length, no Transfer-Encoding, same-origin protections, and no-store response. Reject query strings, other methods, extra/missing/duplicate fields and invalid types. Apply a 96 KiB request cap (strictly below the existing candidate-edit route's 128 KiB cap); a 64,000-byte source expands to at most 85,336 base64 characters plus bounded JSON metadata. Accept no arbitrary path, URL, directory, model, or destination in this request.
+
+The route creates/selects the workflow and privately stages the uploaded bytes before presenting a source preview. Repeated identical `request_id` + canonical payload must replay its receipt without a second stage write; changed payload conflicts. A partial/uncertain source-stage write is a visible `source_stage_uncertain` attention state and is never automatically overwritten/retried. The returned preview contains only workflow ID/version, basename, byte/character counts, SHA-256, and full decoded text over the authenticated loopback response. No source body is returned by generic snapshot/status. Closing/reloading the page does not grant model-read authorization; the user can request a fresh verified preview.
+
+## File and path rules
+
+- One regular browser-selected `.txt` or `.md` file, basename only, 1–64,000 raw bytes and 1–16,000 Unicode scalar values; reject empty, NUL, invalid UTF-8, UTF-8 BOM (initial policy), and any over-limit input without truncation. Hash the exact accepted UTF-8 bytes. Do not normalize line endings, Unicode, or whitespace before hashing/preview/model input.
+- Extension comparison is case-insensitive; use the existing `validate_note_filename`-equivalent basename rules (at most 120 characters, no separators/control characters/device names, only `.txt`/`.md`). Preserve the basename as display metadata. It is not an output filename and is never used as the private staging filename.
+- The server receives bytes, not a filesystem path. It does not open, canonicalize, follow, or resolve a client path or symlink. A file picker may let the OS/user choose a symlink target; the browser provides the selected file bytes and this workflow treats them as user-selected content. If the controller requires rejecting symlink-origin files, that cannot be proven by this Web-only input and would require a separate native picker/helper contract; do not imply such provenance checking.
+- The application does not recursively inspect parent folders. The user sees basename, full content, exact byte count and hash before the separate model-read authorization. Model request is fixed local-only, source body only, bounded by the same current local adapter limits, timeout, attempt budget and cancellation rules as M22.
+
+## Private staging and restart behavior
+
+Store source bytes outside the verified project-note catalog and outside SQLite/events/logs/snapshot. Proposed fixed sibling directory is `<database-parent>/note_workflow_sources`, with opaque `<workflow-uuid>.source` names created exclusively. Keep M22's separate `note_workflow_drafts` directory for output candidates; neither directory is enumerated as notes. Store only source basename, exact byte/character counts, SHA-256, stage status, workflow/source IDs and timestamps in SQLite. Use bounded regular-file reads, fsync, re-read/hash verification, exclusive create, and platform-appropriate no-follow/reparse-point checks following the existing `NotesRepository` pattern. The implementation owner must verify the directory's effective Windows ACL is private to the current user/service identity; POSIX `0600` alone is not a Windows access-control claim.
+
+After restart, source stage and candidate are re-opened only by opaque workflow ID, validated as regular non-reparse files, decoded strictly, bounded and rehashed against durable metadata before any preview, authorization, model call, edit, or save. Missing/changed/malformed source becomes a typed attention state; it is not silently re-imported under the same authorization. A re-import creates a new source revision/hash and invalidates every old preview/approval. Keep staged sources while the workflow is resumable or under manual reconciliation. Retention/deletion is not implicit: after `saved_verified` or cancellation, retain until the controller-approved local retention period/manual cleanup; record cleanup status without logging content. Exact retention duration is a controller decision below.
+
+## Workflow states and gates
+
+Proposed source progression is `source_selected` (verified private stage), `source_authorized` (signed, exact-hash, exact-model read authorization), then existing M22 candidate states. The source authorization preview binds workflow ID/version, basename, byte/character counts, exact hash, local model descriptor, purpose, request ID, issue/expiry and nonce. Preview itself reads only the staged source for display and does not invoke a model. On confirmation, re-read/re-hash source and atomically CAS the workflow/goal plus receipt/event; before outbound model request, re-read/re-hash again after acquiring the existing model lease. Authorization never transfers to a changed source revision/hash or different model.
+
+The second gate is unchanged in intent: show the entire candidate and output filename, require an independent explicit save proposal/confirmation for exact candidate revision/hash and filename, then the existing action-specific approve/deny step. Editing creates a new revision and invalidates the save preview/action binding. On restart, volatile exact action arguments are not restored; a never-claimed approval can return to candidate review and require a fresh proposal/action ID, never auto-replay. Claimed/executing/uncertain writes stay frozen for manual reconciliation. Completion remains verified note metadata plus independent readback.
+
+Pause/stop prevents new model calls/effects; in-flight local generation is timeout-bounded and late output discarded after rechecking workflow claim and lifecycle. No partial decoded text or arbitrary OS exception reaches events/status. Distinguish invalid encoding/extension/size, source stage missing/changed/uncertain, local model unavailable, generation interrupted/budget exhausted, candidate missing/changed, filename conflict, lost approval and uncertain save. Generic snapshot exposes only redacted metadata and fixed error codes; full source/candidate is available only through authenticated per-workflow read routes.
+
+## Persistence and transaction compatibility
+
+The existing M22 state record assumes a verified source note ID and `NotesRepository.read_note`. Proposed M23 changes this source contract to a discriminated source descriptor (`source_kind: note|uploaded_file`, opaque source ID/revision, display basename, exact size/hash). Existing verified-note workflows remain `note`; M23 upload workflows use `uploaded_file`. Do not overload `source_note_id` with a path or fabricate a note catalog record. Validate source kind and descriptor at every read.
+
+A fixed source-import operation may persist file bytes and SQLite metadata, but filesystem and SQLite cannot share one atomic transaction. Use a durable `staging` intent/receipt with opaque filename and expected hash, exclusive file write/fsync/readback, then CAS to `staged`; restart reconciliation may verify and finish only the same intent/hash, or classify uncertain/missing/changed without replacing bytes. The import route's idempotency receipt and workflow state need the same SQLite transaction as event; filesystem reconciliation is explicit, bounded, and never chooses a different source. Source authorization/goal creation, source revision changes, candidate publication, and status transitions must retain M22's same-store CAS between workflow/goal/receipt. The approval decision transaction must include the workflow snapshot as M22 security review already requires; claim and begin-execution continue to bind current source hash/revision, candidate hash/revision, filename, action ID and exact arguments in the same store transaction.
+
+## Ownership and staged delivery
+
+1. **03 notes/data:** propose and, after approval, implement the source descriptor, fixed private source store, bounded import/re-read/verify/reconcile/retention methods, metadata-only CAS/receipts, and focused tests. Own `autonomous_ai/note_workflows.py` plus a new narrowly scoped source-store module if needed. Do not build Dashboard routes or call models/tools.
+2. **02/04 runtime/model:** after data signatures stabilize, own only source-kind dispatch/revalidation and the existing `NoteWorkflowRunner`'s pre-model verification/cancellation behavior. Preserve local loopback model boundary and serialized lease; no generic file agent.
+3. **08 Dashboard/Web:** after exact signatures and controller approval, own fixed import/preview/authorization route and native file picker/full-source review UI. Keep content off generic snapshots; do not implement browse/list, arbitrary path, or output save route outside M22's existing independent approvals.
+4. **00/controller + 08 security review:** approve exact body/size/encoding/path/privacy/retention contract and transaction/recovery states before integration. 01 integration verifies module signatures and conflict/race boundaries; no owner edits another module's interfaces without written approval.
+
+## Minimum acceptance case
+
+Use a newly created disposable database and one real local UTF-8 Markdown file at least 1 KiB and materially longer than the Stage 1/17-character fixture. Through Web: select one file; confirm exact basename, full text, byte count and SHA-256; separately authorize local model read; receive a non-identical, meaning-preserving summary; inspect/edit full candidate; approve one new output note via the existing separate action approval; independently verify exact output bytes/hash and catalog entry. Restart the service after candidate persistence and again after proposal but before decision, then confirm source/candidate revalidation and explicit re-review without duplicate writes. Verify no source/candidate bodies in SQLite events/state snapshots/logs and no body in generic unauthenticated snapshot. One fixed source and one new note only. This is one end-to-end acceptance case, not broad fuzzing or general filesystem-security certification.
+
+## Decisions required before implementation
+
+1. Approve browser-selected byte upload as the source boundary, acknowledging that Web cannot reliably attest whether the user selected a symlink target; or require a separate native picker/helper and accept the larger scope.
+2. Approve the proposed 64,000-byte / 16,000-character cap, UTF-8-only with BOM rejected, and 96 KiB JSON request cap, or choose exact alternatives. These reuse existing note/model limits while allowing meaningful documents.
+3. Choose private source retention after terminal workflow: proposed default is retain until explicit manual cleanup/approved retention policy rather than silently delete; define a duration if automatic cleanup is desired. Confirm effective Windows ACL requirement for the private source/draft directories.
+4. Approve a discriminated source descriptor and explicit staged-file reconciliation semantics; this changes the shared M22 data contract and must not be implemented until approved.
+
+## Evidence reviewed
+
+- `docs/project/PRODUCT_STAGES.md`: Stage 2 specifically requires reading/organizing supported files and saving a summary; current note says M22's 17-character output was identical to source and broader file handling remains unproven.
+- `docs/project/M22_NOTE_SUMMARY_APPROVAL.md`: approved M22 boundary, separate source authorization/save approval and runtime/transaction addenda.
+- `autonomous_ai/notes.py`: `MAX_CONTENT_BYTES=64000`, `MAX_CONTENT_CHARS=16000`, basename validation, verified note catalog, reparse/symlink checks for server-owned note paths, and exclusive create/readback for approved note writes.
+- `autonomous_ai/note_workflows.py`: M22 workflow repository currently treats source as verified note ID; private draft directory is sibling of notes; workflow/goal transitions use CAS and idempotent event receipts.
+- `autonomous_ai/dashboard.py` and `dashboard_static/app.js`: fixed authenticated workflow routes, JSON body limits (candidate edit 131072), signed source preview, full candidate preview/edit and separate save request.
+- `autonomous_ai/note_workflow_runner.py`: one fixed local model call, source revalidation, bounded input/output and scheduler-process action approval.
+- `autonomous_ai/action_approval.py`: per-action proposal/decision/claim and note workflow guards; M22 security review requires workflow snapshot in the decision transaction.

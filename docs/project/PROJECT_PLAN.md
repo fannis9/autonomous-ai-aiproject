@@ -77,3 +77,16 @@
 ## 建议暂缓
 
 训练基础模型、多 Agent 社会、大型知识图谱、无边界探索、无限目标生成、未经验证的原则自修改，以及无法评估的复杂“人格/心理”模拟。
+
+## v0.2 后续阶段：持续认知（原型实现中）
+
+- [x] **M10 常驻监督进程原型：** 单实例租约、心跳、暂停/停止、崩溃 pending 恢复与当前状态重新采样均已实现并由合成观察源测试；真实桌面长期运行仍归 M13d 验收。
+- [x] **M11 本地事件认知原型：** UIA 前台观察去重和稳定采样；只有观察变化才唤醒本地 Qwen，空闲不请求模型；原文默认不落库。
+- [x] **M12 本地/云端分层原型：** 本地判断复杂度；复杂任务只有满足显式配置、敏感规则、请求及 token 日预算才升级云端；云输出不获得工具权限。假云端路由已测试，真实凭据联调未做。
+- [x] **M13a 持久目标调度：** 经批准的目标进入同一 SQLite 优先队列；单实例调度器每次只运行一个认知周期后重新排优先级，可跨重启继续，但不会自动恢复暂停、失败或等待人工确认的目标，也不会替工具动作提供批准。
+- [x] **M13b 有界休息与内生目标：** 调度器空闲时按有意义事件数量触发本地反思；输出必须引用本批事件 ID。记忆变化保留审核，高置信探索/系统维护目标可在零工具调用、两周期和每日数量上限内自动创建；已有目标去重，模型失败保留批次并退避。真实 Qwen 完成一次不读取桌面的反思冒烟。
+- [x] **M13c 统一前台生命周期：** `autonomy-run` 在一个可暂停/恢复/停止的租约下启动监督和调度，反思作为空闲钩子；任一工作线程异常会停止同伴并记录故障。本地模型调用使用跨进程租约串行化，避免同一 GPU 服务并发争用。
+- [x] **M13e 本地总控面板（分阶段验收，非部署完成）：** Phase 1 提供只读有界观测摘要；Phase 2a 完成安全整改：初审发现的绝对 SQLite 路径泄露已修复，后续验收确认 snapshot/footer/startup 不再暴露路径且 `project.database=null`。Phase 2b 仅开放经检查的目标创建/暂停/取消/到期唤醒，创建需服务端签名的 60 秒确认，回执查询限定固定命名空间；Phase 2c 仅开放经检查的生命周期暂停/恢复/停止，停止要求精确 `STOP <run_id>` 确认，且请求已接受与工作线程终止证据有明确区别，回执查询同样限定固定命名空间。自主启动、模型、scheduler、supervisor、candidate、tool、任意 shell/path 及 B1/B2 动作仍禁用/拒绝。Phase 1 初审及后续整改/验收证据：[Phase 1 review](../handoffs/dashboard-observability-integration-review.md)、[Phase 2a remediation review](../handoffs/dashboard-security-remediation.md)、[Phase 2b goal-control review](../handoffs/dashboard-goal-control-integration-review.md)、[Phase 2c lifecycle-control review](../handoffs/dashboard-lifecycle-controls-integration-review.md)。该集成审查报告 Dashboard 18/18、完整 unittest 178/178、P8 8/8（全部 gates true；P95 0.0554164s；model cost null/unmeasured）。
+- [ ] **M13d 长期运行与部署验收：** 本地模型 `/health` 检查、显式启用的有界 `.ps1` 重启策略、受控真实服务类宿主进程接管窄证据、合成无外部 I/O 服务类小时级 soak，以及通过注入依赖调用生产 `main(["autonomy-run", ...])` 分支的恢复证据均已审核通过。小时 soak 实测 3606.797/3606.750 秒，359 条父样本未达到名义 361 条，但最大间隔 10.218 秒低于冻结 30 秒门槛，08 判为非阻断偏差；不可写成 361 样本已达成。**Track A literal CLI 验收已完成并由 08 最终接受为有界合成证据：** 两个子进程实际通过 `python -m autonomous_ai autonomy-run` 和固定 synthetic selectors 启动；selector validation 1/1、0.275s，完整套件 147/147、136.193s，P8 8/8 且全部 gates true、P95 0.065009s、model cost null/unmeasured。小写 canonical UUID 为必需；`AUTONOMOUS_AI_*` 不可重定向 synthetic 模式，Python effective tempfile base 可受 `TEMP`/`TMP`/`TMPDIR` 影响，该边界经总控接受并公开记录。**B1 仅证明对配置为 AtLogOn 的任务手动执行 `Start-ScheduledTask`；不证明真实登录触发。B2 真实 logout/login 触发尚未执行，且仍需单独授权。** 仍需真实桌面/模型/网络/工具/launcher 副作用恢复、真实部署、多日/生产/GPU 稳定性及断电/数据库损坏验证。M13d 尚未完成。证据见 [M13 生命周期验收记录](M13_LIFECYCLE_ACCEPTANCE.md)、[Track A 实施记录](../handoffs/m13d-literal-cli-recovery-implementation.md)、[Track A 最终独立审查](../handoffs/m13d-literal-cli-recovery-integration-review.md) 与 [Track A/B 分阶段计划](M13D_LITERAL_CLI_AND_LOGIN_PLAN.md)。
+
+设计和验收细节见 [持续认知核心循环设计](CONTINUOUS_COGNITION_DESIGN.md)、[ADR 0004](../adr/0004-event-driven-supervisor-and-tiered-model-routing.md)、[ADR 0005](../adr/0005-persistent-priority-goal-scheduler.md)、[ADR 0006](../adr/0006-bounded-idle-reflection-and-internal-goals.md)、[ADR 0007](../adr/0007-unified-lifecycle-and-model-call-serialization.md) 与 [ADR 0008](../adr/0008-local-control-dashboard.md)。M10–M13c/M13e 已有原型代码与隔离测试；仍缺 M13d 真实副作用恢复、Windows 登录部署、多日稳定性和真实故障演练、真实云端联调和更广泛电脑操作，因此本阶段尚未完成。

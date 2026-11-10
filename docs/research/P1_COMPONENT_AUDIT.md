@@ -37,6 +37,29 @@ Keep the existing Python + SQLite architecture. The current product needs append
 
 Portability claims are based on the linked project docs and source, not a hands-on import/export round trip. Our SQLite event and state database remains the canonical auditable record.
 
+## Focused runtime refresh — 2026-10-29
+
+A second, narrower GitHub review covered persistent execution and Windows computer-use projects before adding autonomous goal dispatch. No dependency was added.
+
+| Project/source | Pattern worth borrowing | Decision here |
+|---|---|---|
+| [OpenHands SDK state](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/conversation/state.py) | Separate persisted base state, append-only events, bounded iterations, agent-specific durable state, and hooks around tool use. | Keep our event/state split and one-cycle checkpoint; do not import the broader workspace/server runtime. |
+| [LangGraph human-in-the-loop](https://github.com/langchain-ai/docs/blob/main/src/oss/langchain/human-in-the-loop.mdx) | Persist before an interrupt and identify each approval-gated call so resume does not accidentally execute it twice. | Keep `awaiting_confirmation` as a durable goal state and never auto-resume it from the scheduler. |
+| [Browser Use agent service](https://github.com/browser-use/browser-use/blob/main/browser_use/agent/service.py) | External stop callback, injectable agent state, bounded failures/history, and domain restrictions when secrets are present. | Add an external runtime stop callback now; retain our smaller desktop allowlist and no-secret persistence rule. |
+| [AutoGen team lifecycle](https://github.com/microsoft/autogen/blob/main/python/packages/autogen-agentchat/src/autogen_agentchat/teams/_group_chat/_base_group_chat.py) | Explicit pause/resume and save/load ownership rather than treating termination as pause. | Keep pause sticky and separate from stop/cancel; scheduler restart restores state but does not undo suspension. |
+| [agent-windows](https://github.com/XiaofengdiZhu/agent-windows) | Serialize GUI mutations because UIA/COM and global input race; use snapshot diffs and deterministic state checks. | Keep one scheduler owner and one action at a time; consider snapshot-diff observation only after measured need. |
+| [ai-desktop](https://github.com/MichaelDKulka/ai-desktop) | Fresh observation after every action, action logging, and a physical corner failsafe. | We already require independent read-back and event logs; a hardware-style global failsafe is a future requirement before broader mouse/keyboard control. |
+
+The main conclusion is unchanged: borrow lifecycle and safety patterns, but avoid replacing a working standard-library core with a large agent framework before a measured limitation exists.
+
+## Idle reflection refresh — 2026-10-29
+
+Letta's current sleeptime implementation supports explicit `step-count` and compaction-event triggers rather than running reflection continuously. Its reflection contract separates memory upkeep from procedural skill creation, and its context guidance keeps permissions/hooks in the deterministic harness instead of relying on remembered model instructions. We adopted those boundaries as an event-count-triggered local reflection pass, while retaining SQLite evidence IDs and review gates. OpenHands' explicit treatment of `IDLE` as non-terminal supports keeping an idle scheduler alive for bounded maintenance rather than equating “no current task” with shutdown.
+
+## Unified lifecycle refresh — 2026-10-29
+
+AutoGen's team implementation treats pause, resume, save/load, reset, and stop as explicit lifecycle operations; OpenHands separates live idle states from terminal states. We borrowed that control-plane separation without adopting either framework: `PersistentAutonomyService` owns only the top-level lease, worker lifetime, and durable commands, while the existing supervisor and scheduler retain their independent policies and checkpoints. Letta's harness boundary reinforced keeping permissions outside the model and outside lifecycle startup. A separate SQLite model-call lease serializes requests to the single local llama.cpp/GPU service; it does not add a distributed queue or hidden multi-agent runtime.
+
 ## Sources
 
 - [Letta active repository and local/desktop overview](https://github.com/letta-ai/letta-code)
@@ -50,3 +73,12 @@ Portability claims are based on the linked project docs and source, not a hands-
 - [Browser Use repository](https://github.com/browser-use/browser-use)
 - [UI-TARS repository](https://github.com/bytedance/UI-TARS-desktop)
 - [LangGraph SQLite checkpoint package/security notes](https://github.com/langchain-ai/langgraph/blob/main/libs/checkpoint-sqlite/README.md)
+- [OpenHands SDK conversation state](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/conversation/state.py)
+- [Browser Use external stop and injected state](https://github.com/browser-use/browser-use/blob/main/browser_use/agent/service.py)
+- [AutoGen team pause/resume/save/load lifecycle](https://github.com/microsoft/autogen/blob/main/python/packages/autogen-agentchat/src/autogen_agentchat/teams/_group_chat/_base_group_chat.py)
+- [agent-windows serialized Windows automation runtime](https://github.com/XiaofengdiZhu/agent-windows)
+- [ai-desktop observation/action/failsafe guidance](https://github.com/MichaelDKulka/ai-desktop)
+- [Letta sleeptime trigger configuration](https://github.com/letta-ai/lettabot/blob/main/docs/configuration.md)
+- [Letta reflection contract](https://github.com/letta-ai/letta-code/blob/main/src/agent/subagents/builtin/reflection.md)
+- [Letta memory/skills/harness separation](https://github.com/letta-ai/letta-code/blob/main/src/agent/prompts/letta.md)
+- [OpenHands IDLE and terminal-state semantics](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/conversation/state.py)

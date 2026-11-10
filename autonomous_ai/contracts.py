@@ -29,6 +29,7 @@ class ModelRequest:
     user_prompt: str
     json_schema: dict[str, Any] | None = None
     timeout_seconds: float = 30.0
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)

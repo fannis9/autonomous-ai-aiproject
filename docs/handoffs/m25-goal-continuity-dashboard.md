@@ -1,0 +1,12 @@
+# M25 Stage 3 Goal Continuity Dashboard handoff
+
+- Date: 2026-11-04 (Asia/Shanghai)
+- Goal and scope: Add an authenticated, read-only Dashboard endpoint and UI for the frozen `GoalContinuity` projection. No model calls or state/event writes.
+- Modified files: `autonomous_ai/dashboard.py`, `autonomous_ai/dashboard_static/index.html`, `autonomous_ai/dashboard_static/app.js`, `tests/test_dashboard.py`, `tests/test_goal_continuity_dashboard_ui.cjs`, and this handoff.
+- Interface changes: Added `POST /api/goal-continuity`, guarded by the existing same-origin, Host, and control-token check. The request accepts exact JSON `{ "goal_id": <string> }` with a 1,024-byte body bound. It opens a short-lived `SQLiteStore`, calls `GoalContinuityService.project`, verifies the frozen DTO and serializes only its fixed fields plus at most 12 validated evidence references. Responses use `no-store`; malformed requests and projection failures return fixed errors/unknown labels without exception text.
+- UI: Goal cards can populate the goal ID selector; users can also type an ID and click “查看上次进度”. The view uses `textContent` and displays status, last completed, pending, blocker, next required action, update time, unknown reasons, and bounded evidence IDs. The page does not add continuity data to snapshots, call models, or mutate state.
+- Verification: The two focused Python tests passed using `C:\Users\Cypress\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe -m unittest tests.test_dashboard.DashboardTests.test_goal_continuity_http_returns_only_readonly_projection tests.test_dashboard.DashboardTests.test_goal_continuity_http_unknown_for_missing_or_conflicting_and_rejects_extra_keys` (2 tests). `...python.exe -m py_compile autonomous_ai/dashboard.py tests/test_dashboard.py` passed. `node --test tests/test_goal_continuity_dashboard_ui.cjs` passed (2 tests), and `node --check autonomous_ai/dashboard_static/app.js` passed. No full suite was run.
+- Known issues: None identified in this slice. The projection intentionally follows the core’s bounded evidence and unknown semantics; it does not reconstruct missing history.
+- Cross-module impact: Dashboard depends on `autonomous_ai.continuity.GoalContinuityService` and its frozen DTO. No core service, store, schema, or producer changed.
+- Decisions needed: None.
+- Recommended next step: Controller can review this Dashboard slice alongside the M25 continuity core handoff before Stage 3 acceptance.

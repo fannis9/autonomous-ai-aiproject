@@ -1,0 +1,43 @@
+# Dedicated action-daemon policy. The observer uses a different socket/policy.
+# This permits one snapshot-bound background value write and read-only verification.
+allow:
+  rules:
+    - tool: get_window_state
+      constraints:
+        include_accessibility_tree:
+          allowed: [true]
+        include_screenshot:
+          allowed: [false]
+        tree_format:
+          allowed: [both]
+        max_elements:
+          min: 1
+          max: 500
+        timeout_ms:
+          min: 100
+          max: 8000
+    - tool: set_value
+      constraints:
+        pid:
+          min: 1
+        window_id:
+          min: 1
+        element_token:
+          pattern: "^s[0-9a-f]{8}:[0-9]+$"
+        value:
+          max_length: 2000
+        delivery_mode:
+          allowed: [background]
+    - tool: verify_state
+      constraints:
+        pid:
+          min: 1
+        window_id:
+          min: 1
+        include_screenshot:
+          allowed: [false]
+        stable_samples:
+          allowed: [2]
+        timeout_ms:
+          min: 100
+          max: 8000

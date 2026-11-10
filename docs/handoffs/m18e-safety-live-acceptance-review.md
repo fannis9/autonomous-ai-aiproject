@@ -1,0 +1,44 @@
+# M18E-08 Real-Process Safety Acceptance Gate
+
+Date: 2026-11-02
+Scope: read-only gate review of M18 approval, runtime, model, desktop, Dashboard, tests, and M18A–M18D handoffs. No code changed; no service, model, or desktop action was started; no tests were run by this review.
+
+## Gate verdict
+
+**M18 completion is not yet passable.** The implementation handoffs report the focused approval/runtime/scheduler/store, Dashboard, desktop, and model/runtime tests passing. Those are useful synthetic evidence, not proof of a live llama-server-to-WPF closure.
+
+There is one concrete persistence blocker: [desktop.py](/E:/codexworkspace/aiproject/autonomous_ai/desktop.py:401) writes raw `automation_id` into both `desktop_action:*` state and the `desktop.action_prepared` event. That contradicts M18B's live-process-only exact action-parameter policy. The desktop test at [test_desktop.py](/E:/codexworkspace/aiproject/tests/test_desktop.py:227) checks that the value is absent, but does not check that the raw selector is absent. Before M18 can be declared complete, either remove this raw argument from durable state/events (retaining only the reviewed safe projection) and add a sentinel scan, or obtain an explicit policy amendment that classifies this field as permitted durable data and re-review the privacy boundary. This review does not authorize either change.
+
+## Required real closed-loop evidence
+
+Use a disposable database and an isolated WPF fixture with one harmless, non-sensitive, single-line Edit field. Do not use a real user's foreground content. Keep the test value and selector synthetic. Record only IDs, fixed statuses, counts, and reviewed hashes/lengths; do not retain prompts, observations, model response bodies, or field content.
+
+1. **Local model readiness and protocol.** Confirm the intended local llama-server/model is healthy and the runtime uses that local route with no cloud fallback. Confirm the effective outgoing request has `enable_thinking=false` and `response_format.json_schema.strict=true`. Feed a synthetic fixture through the actual `ModelRuntimePlanner`; one valid schema response must parse. Prose, reasoning text, code fences, multiple JSON values, extra fields, malformed action arguments, or wrong request IDs must fail closed with zero tool calls. The M18D handoff records focused protocol tests, but explicitly says the live runtime path still needs retest. If the endpoint, model identity, effective setting, or parser outcome is uncertain, stop before WPF action.
+
+2. **Observe and propose.** Observe only the fixture. Confirm the observer identifies the intended foreground fingerprint and exactly one eligible enabled, non-password Edit selector. Require a registered `desktop_set_value` action whose exact arguments validate and whose canonical hash matches the proposal. No target, multiple targets, changed foreground, unsupported control, unsafe/malformed output, failed validation, or stale lifecycle/scheduler lease means no proposal approval and no tool call.
+
+3. **Review and decide.** Confirm the Dashboard displays the fixed safe projection and exact bound identifiers/hash, not the value, raw selector/name, observation, or model text. The reviewer independently checks the visible fixture and enters the explicit action-specific confirmation. Approve must persist the exact binding and decision but must not call the tool. Deny must make zero calls and leave the action non-runnable. Stale goal version/status, action/tool/hash, scheduler or lifecycle run/owner/lease, paused/stopped control, duplicate changed request, or unknown decision must reject without granting authorization. Identical request replay may return its durable receipt only; it must never execute again.
+
+4. **One-shot scheduler continuation.** Verify the live scheduler claims only under the bound active scheduler/lifecycle owner and control state. It must use the original retained in-memory tool and arguments, with a matching recomputed digest, and go directly to that action: no new observation, memory retrieval, model call, or planning. Count exactly one tool invocation. Missing parameters or process loss before claim invalidates the approval and requires a fresh proposal; it must never fall through to ordinary goal planning with the approved goal marked runnable.
+
+5. **Desktop effect and independent verification.** Immediately before execution, recheck pause/stop, goal state, lifecycle and scheduler leases, action ID, tool, and argument hash. Confirm the helper selects exactly the intended fixture control in the still-matching foreground window, performs one bounded `SetValue`, and reads back the same value independently. No match, ambiguity, timeout, cancellation, changed window, helper failure, or verification mismatch must not trigger a retry. If execution may have begun, mark prepared/uncertain and require the separate manual review path.
+
+6. **Completion and recovery.** After successful independent verification, durably consume the approval as verified before releasing volatile arguments. A failure to record verification after a possible effect is uncertain, never a replay. Check pause/stop before claim and between claim, prepared marker, final execution gate, and first side effect; lease expiry/takeover must make an old owner unable to proceed. A restart with pending/accepted but unclaimed approval and missing arguments makes it unexecutable and requires a new proposal. A claimed/executing/prepared/uncertain action must remain blocked from automatic replay and from a new proposal until its outcome is independently resolved. A verified action remains terminal and repeated scheduler/HTTP requests do not call it again.
+
+## Data that must not persist or appear in logs
+
+- Exact tool arguments, especially the field value, raw `automation_id`, raw accessible name, or any nested/serialized copy. The current raw `automation_id` write noted above is a gate failure.
+- Raw UIA observation/accessibility text, window title, model prompt, model completion/response body, or reasoning/prose. These may be transiently consumed by the local model but must not enter SQLite state/events, logs, Dashboard/API/HTML, error text, or test evidence.
+- Control tokens, authorization headers, credentials, raw helper/model HTTP bodies, traceback/exception contents, and local secret-bearing configuration.
+
+Persist only the approved bounded projection and operational metadata needed for the checked protocol, such as IDs, status, timestamps, argument/result digests, lengths, and the explicitly reviewed window fingerprint. Before the live action, scan the disposable DB, SQLite WAL/journal/sidecars, captured application logs/console, and Dashboard/API output for unique synthetic sentinels used as value, selector, observation, and model response. Retain only pass/fail and the surface scanned, not the sentinel strings or content-bearing captures.
+
+## Stop/replay focused acceptance tests
+
+Before the real WPF action, run the documented focused suites (not the full suite) for `test_action_approval`, `test_runtime`, `test_scheduler`, `test_store`, `test_dashboard`, `test_desktop`, and `test_models`. Include or inspect assertions for: duplicate approve/deny and request replay; changed binding and stale goal version; pause/stop before decision, before claim, and at the final gate; lease expiry/takeover; concurrent claim; loss of in-memory arguments before claim; restart after claim/executing/prepared; tool failure/timeout/verification mismatch; database failure before and after the external effect; zero re-observation/replanning and exactly-one execution; and no sensitive sentinels across all durable/log/status surfaces. Keep prepared/uncertain review tests separate from approval tests and prove review cannot authorize replay.
+
+The M18B/C/D handoffs report focused test results (48, 40, 16, and 29 respectively); those results were not independently rerun here. The real llama-server and WPF closure is additional evidence and must record: local model/protocol readiness, accepted parse outcome, safe proposal binding, explicit decision, one execution, independent readback verification, final durable status, stop/lease release, replay result, and privacy-scan result. It must not retain raw prompts, observations, response bodies, selector/value strings, or credentials.
+
+## Completion decision
+
+Do not announce M18 complete until the raw-selector persistence discrepancy is resolved under an approved boundary, focused safety tests pass, and one isolated real llama-server-to-WPF run proves the complete proposal → review → approval → one-shot execution → independent verification path with the evidence above. Any ambiguous effect is a stop/uncertain outcome, not a successful closure. No implementation changes or runtime checks were performed in this review.

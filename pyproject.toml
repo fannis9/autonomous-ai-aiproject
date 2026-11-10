@@ -11,3 +11,6 @@ dependencies = []
 
 [tool.setuptools.packages.find]
 include = ["autonomous_ai*"]
+
+[tool.setuptools.package-data]
+autonomous_ai = ["dashboard_static/*.html", "dashboard_static/*.css", "dashboard_static/*.js"]

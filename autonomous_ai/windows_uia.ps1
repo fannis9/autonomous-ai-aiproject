@@ -1,6 +1,9 @@
 param(
     [int]$MaxElements = 120,
-    [int]$MaxChars = 12000
+    [int]$MaxChars = 12000,
+    [int]$ExpectedProcessId = 0,
+    [long]$ExpectedWindowHandle = 0,
+    [string]$ExpectedTitleSha256 = ''
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -21,6 +24,22 @@ $titleBuffer = New-Object System.Text.StringBuilder 1024
 [void][ForegroundWindow]::GetWindowText($hwnd, $titleBuffer, $titleBuffer.Capacity)
 [uint32]$processId = 0
 [void][ForegroundWindow]::GetWindowThreadProcessId($hwnd, [ref]$processId)
+if ($ExpectedProcessId -gt 0 -and $processId -ne $ExpectedProcessId) {
+    throw 'Foreground window changed before capture.'
+}
+if ($ExpectedWindowHandle -gt 0 -and $hwnd.ToInt64() -ne $ExpectedWindowHandle) {
+    throw 'Foreground window changed before capture.'
+}
+if ($ExpectedTitleSha256) {
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $titleBytes = [System.Text.Encoding]::UTF8.GetBytes($titleBuffer.ToString())
+        $actualTitleSha256 = ([BitConverter]::ToString($sha256.ComputeHash($titleBytes))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha256.Dispose() }
+    if ($actualTitleSha256 -ne $ExpectedTitleSha256) {
+        throw 'Foreground window changed before capture.'
+    }
+}
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 if ($null -eq $root) { throw 'UI Automation could not access the foreground window.' }
 $items = New-Object System.Collections.Generic.List[object]

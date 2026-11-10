@@ -4,7 +4,7 @@ An intentionally small Python + SQLite foundation for a persistent, auditable au
 
 ## Scope and milestones
 
-**Current status (2026-10-28):** v0.1.0 remains frozen at P9; current development adds P1 component audit, P7 controlled skill learning, model telemetry, and a wider UIA compatibility check without moving the release tag. Sixty-nine standard-library tests pass. The eight-task deterministic P8 baseline remains intact. The real local Qwen benchmark made 16 requests across default reasoning and thinking-disabled modes; the mode comparison and approximate GPU energy report are saved under [`eval/results/`](eval/results/). UIA write/read-back has passed on a controlled WPF window; the added WinForms and Notepad checks show that those controls are not compatible with the current exact `Edit` selector. The evaluated `safe_value_edit` skill candidate is stored separately and is not active until explicitly reviewed. See [P1 audit](docs/research/P1_COMPONENT_AUDIT.md), [P7 skill record](docs/project/P7_SKILLS.md), and the [P0–P9 roadmap](docs/project/PROJECT_PLAN.md).
+**Current working-tree status (2026-10-30):** v0.1.0 remains frozen at P9; the separate v0.2 working tree has a reviewed baseline of 178 standard-library tests passing, Dashboard focused tests 18/18, and deterministic P8 8/8. These current results do not change the historical v0.1 freeze evidence. The local-only Dashboard is read-only for monitoring and exposes only checked goal create/pause/cancel/due-wake and checked lifecycle pause/resume/stop controls, with explicit confirmations and bounded receipt lookup.
 
 Out of scope: unbounded autonomous planning, vector databases, complex multi-agent orchestration, automatic changes to core principles, and learned memories without evidence.
 
@@ -39,7 +39,94 @@ python -m autonomous_ai observe-foreground --confirm-readonly
 python -m autonomous_ai goal-create --goal-id daily-summary --title "Summarize the foreground window" --kind user_task --max-cycles 4 --max-tool-calls 1
 python -m autonomous_ai goal-list
 python -m autonomous_ai agent-run --goal-id daily-summary
+python -m autonomous_ai scheduler-status
+python -m autonomous_ai autonomy-status
+python -m autonomous_ai dashboard
 ```
+
+### Continuous event monitor (v0.2 prototype)
+
+The monitor polls the foreground window's UI Automation text every 5 seconds and calls the local model only after the observed window/text state changes and remains stable. It records hashes and decision metadata in SQLite; raw window text is sent to the configured local model for that one inference but is not written to the database. High-confidence summaries classified as ordinary sensitivity are redacted and stored as evidence-linked episodic memories for later local reasoning; sensitive or uncertain observations are not retained as memories. It does not take screenshots, inspect background windows, or perform actions. Cloud routing is off by default.
+
+Configure the local OpenAI-compatible endpoint, then start the foreground monitor:
+
+```powershell
+$env:AUTONOMOUS_AI_MODEL_URL = "http://127.0.0.1:8080/v1"
+$env:AUTONOMOUS_AI_MODEL_NAME = "E:\dsh\local-llm\models\Qwen3-8B-Q4_K_M.gguf"
+$env:AUTONOMOUS_AI_CHAT_TEMPLATE_KWARGS = '{"enable_thinking":false}'
+python -m autonomous_ai monitor --interval 5
+```
+
+From another terminal, inspect or control it with `python -m autonomous_ai monitor-status`, `monitor-pause`, `monitor-resume`, and `monitor-stop`. Start it as a foreground process first; Windows service or logon-task installation is not included yet. High-confidence candidates classified as ordinary sensitivity are saved locally for seven days after screening for credential-like text, email, and phone numbers. Review them with `monitor-goals`, then `monitor-goal-review --candidate-id <id> --decision approve|reject`. Approval creates a low-priority, cycle-limited exploration goal; it does not start that goal or bypass the existing action confirmation. Cloud escalation requires separate `AUTONOMOUS_AI_CLOUD_MODEL_URL`, `AUTONOMOUS_AI_CLOUD_MODEL_NAME`, optional API key, and explicit `AUTONOMOUS_AI_CLOUD_ENABLED=true`; daily estimated token and request budgets default to 20,000 and 20. Only a minimized local summary can be sent, and sensitive or uncertain observations stay local.
+
+### Persistent priority scheduler (v0.2 prototype)
+
+The scheduler connects durable goals to the bounded runtime. It chooses the highest-priority eligible goal, runs at most one observe/reason/plan cycle, checkpoints the result, then chooses again. Due waiting goals are woken automatically; paused, failed, cancelled, completed, exhausted, and `awaiting_confirmation` goals are not silently resumed. The scheduler never approves a tool action, so a model-proposed edit stops at the existing approval boundary.
+
+```powershell
+python -m autonomous_ai scheduler-run
+python -m autonomous_ai scheduler-status
+python -m autonomous_ai scheduler-pause
+python -m autonomous_ai scheduler-resume
+python -m autonomous_ai scheduler-stop
+```
+
+Use `scheduler-run --max-dispatches 1 --exit-when-idle` for one bounded dispatch during testing. The command uses a renewable SQLite lease to prevent two schedulers from running concurrently. It is still a foreground prototype; Windows logon/service installation and unattended real-desktop acceptance are not included.
+
+For desktop-free cognitive work, explicitly add `--cognitive-only`. This mode dispatches only goals whose tool-call budget is exactly zero, observes durable goal metadata instead of the foreground window, constructs no runtime tools and disables idle reflection:
+
+```powershell
+python -m autonomous_ai scheduler-run --cognitive-only --max-dispatches 1 --exit-when-idle
+```
+
+It still sends the explicit goal title, bounded goal metadata and configured retrieved memories to the configured local model. It does not make a tool-capable goal safe by ignoring its tools; such goals are excluded from selection entirely. Review the target database/model and goals before starting it.
+
+### Idle reflection and internal initiative
+
+When the scheduler has no runnable goal, it periodically checks a durable event cursor. After 12 meaningful events by default, the local model receives bounded event metadata and active memories, then may propose evidence-linked memory or goal candidates. Reflection never reads raw screen text from the event archive and cannot create tools, permissions, procedural skills, or principle changes.
+
+High-confidence exploration/system-maintenance goals are admitted automatically as read-only work: zero tool calls, two cycles, priority at most 50, and no more than three per UTC day. Existing goal titles are suppressed. Memory candidates and lower-confidence goal candidates stay in the review queue:
+
+```powershell
+python -m autonomous_ai reflection-status
+python -m autonomous_ai reflection-candidates
+python -m autonomous_ai reflection-review --candidate-id <id> --decision approve
+python -m autonomous_ai reflection-run
+```
+
+Configuration: `AUTONOMOUS_AI_REFLECTION_ENABLED=true`, `AUTONOMOUS_AI_REFLECTION_MIN_EVENTS=12`, `AUTONOMOUS_AI_AUTONOMOUS_READONLY_GOALS=true`, and `AUTONOMOUS_AI_AUTONOMOUS_GOALS_DAILY_LIMIT=3`. A real local Qwen smoke test completed one reflection pass with 386 total tokens; it correctly returned no new work when the only suggestions duplicated existing goals.
+
+### Unified foreground lifecycle
+
+`autonomy-run` starts the foreground event supervisor, persistent goal scheduler, and local-model health guardian together; idle reflection remains the scheduler's bounded idle hook. A top-level renewable lease prevents a duplicate lifecycle. Child leases record their parent lifecycle ID, so a new top-level owner can reclaim an orphaned supervisor/scheduler lease after the old parent expires without weakening standalone-service exclusion. The workers keep their own state/checkpoints, and every call to the shared local model is serialized through a separate SQLite lease. If a worker exits unexpectedly, the lifecycle records only the exception type, stops its peers, releases the lease, and reports a fault. Pause, resume, and stop are durable cross-process commands:
+
+```powershell
+python -m autonomous_ai autonomy-run
+python -m autonomous_ai autonomy-status
+python -m autonomous_ai autonomy-pause
+python -m autonomous_ai autonomy-resume
+python -m autonomous_ai autonomy-stop
+```
+
+Run it in a visible terminal for now. Health probing is enabled whenever this command runs. Automatic model restart is disabled by default; enabling it requires a fixed, existing `.ps1` path selected by the operator, three consecutive failed checks by default, a five-minute cooldown, and a daily limit of three attempts:
+
+```powershell
+$env:AUTONOMOUS_AI_MODEL_AUTORESTART = "true"
+$env:AUTONOMOUS_AI_MODEL_RESTART_SCRIPT = "E:\dsh\local-llm\scripts\start-llama.ps1"
+python -m autonomous_ai autonomy-run
+```
+
+Related bounds are `AUTONOMOUS_AI_MODEL_HEALTH_INTERVAL` (10 seconds), `AUTONOMOUS_AI_MODEL_HEALTH_TIMEOUT` (3 seconds), `AUTONOMOUS_AI_MODEL_RESTART_FAILURE_THRESHOLD` (3), `AUTONOMOUS_AI_MODEL_RESTART_COOLDOWN` (300 seconds), and `AUTONOMOUS_AI_MODEL_RESTART_DAILY_LIMIT` (3). The guardian executes only the configured PowerShell file with `-Wait`; model output cannot supply a path or arguments. The lifecycle still does not grant automatic desktop-action approval, install itself at Windows logon, or prove long-term stability.
+
+A controlled live drill stopped the real local llama.cpp process, detected the outage, invoked the fixed launcher once, and independently verified the recovered `/health` response. See [`M13_LIFECYCLE_ACCEPTANCE.md`](docs/project/M13_LIFECYCLE_ACCEPTANCE.md). This is recovery-path evidence, not a long-duration soak result.
+
+A separate short run of the complete `autonomy-run` path also passed: the real supervisor processed one read-only foreground change with local Qwen, the empty scheduler stayed idle, the health worker remained healthy, and a second CLI process stopped all three cleanly. Raw UIA text and model summary bodies were not persisted, and no memory, goal, or action was created.
+
+### Local control dashboard
+
+Start the operator dashboard with `python -m autonomous_ai dashboard --port 8765`, then open `http://127.0.0.1:8765`. It provides read-only monitoring of project/model health, lifecycle and worker state, privacy-safe counters, goals, candidates, and recent event types. Snapshots contain no event payloads, raw UIA text, or database filesystem path.
+
+The server binds only to `127.0.0.1`. Every state-changing browser request must have the page's random in-memory control token, a matching local origin, and JSON content type. Enabled controls are limited to checked goal create/pause/cancel/due-wake operations and checked lifecycle pause/resume/stop operations. Goal creation requires a server-signed 60-second confirmation. Lifecycle stop requires the exact text `STOP <run_id>`; an accepted stop request is not itself proof that workers have stopped. Goal and lifecycle receipts can be looked up only through their fixed namespaces: `goal:dashboard-control-receipt:<request_id>` and `autonomy:dashboard-control-receipt:<request_id>`. Dashboard does not expose autonomy start, model start, scheduler, supervisor, candidate review/approval, tool, arbitrary shell/path, or B1/B2 actions.
 
 In privacy mode, the database stores observation source, length, and SHA-256, not the observation body. Resume requires the original text and verifies its hash before any state changes. Proposals remain untrusted; model-generated proposals are never automatically dispatched to tools.
 
@@ -72,15 +159,28 @@ Memory categories are `working`, `episodic`, `semantic`, `procedural`, `prospect
 - **Desktop actions** persist `prepared` state before execution; success requires a direct UIA value read-back match. Failures become `uncertain`, block subsequent desktop writes, and require manual review. The action value is not persisted.
 - Event records provide provenance. State is a convenient current view, not a replacement for the event history.
 
-The database enables foreign keys, WAL journaling, and a busy timeout. SQLite serializes writers; this implementation is aimed at one local process and does not promise application-level multi-process coordination. Versioned schema migration through schema v2 and SQLite online backup/restore are implemented and tested. Automated backup scheduling, restore drills for arbitrary external databases, and schema downgrade/rollback are not provided.
+The database enables foreign keys, WAL journaling, and a busy timeout. SQLite serializes writers; scoped renewable leases coordinate the lifecycle, monitor, scheduler, goal runtime, reflection pass, and local-model calls across local processes. This is not a distributed lock service. Versioned schema migration through schema v2 and SQLite online backup/restore are implemented and tested. Automated backup scheduling, restore drills for arbitrary external databases, and schema downgrade/rollback are not provided.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
+    Lifecycle[Unified lifecycle lease / control] --> Monitor
+    Lifecycle --> Scheduler
     User[User input] --> Loop[Bounded runtime]
+    Monitor[Event-driven supervisor] --> Goals[Persistent goal queue]
+    Monitor --> ModelPort
+    User --> Goals
+    Goals --> Scheduler[Single-owner priority scheduler]
+    Events --> Reflection[Bounded idle reflection]
+    Snapshot --> Reflection
+    Reflection --> Goals
+    Reflection --> ModelPort
+    Reflection --> Review[Memory / low-confidence goal review]
+    Scheduler --> Loop
     Loop --> ModelPort[Model interface]
-    ModelPort --> Local[Local model adapter]
+    ModelPort --> ModelLease[Serialized local-model lease]
+    ModelLease --> Local[Local model adapter]
     ModelPort --> Cloud[Optional cloud adapter]
     Loop --> Policy[Permission and interrupt gate]
     Policy --> ToolPort[Tool interface]
@@ -119,6 +219,8 @@ python -m autonomous_ai agent-run --goal-id weekly
 
 Pause/cancel takes effect at cycle boundaries and during interrupt-aware UI Automation subprocesses. A synchronous model request may take up to `AUTONOMOUS_AI_MODEL_TIMEOUT` seconds to return before the runtime observes an external stop.
 
+The scheduler adds a fail-closed external stop callback and a per-dispatch cycle limit. Between cycles it rechecks priority, so a new commitment can take precedence over exploration. Restart restores `pending`, `in_progress`, and due `waiting` work from SQLite; suspension and action approval remain explicit user decisions.
+
 ## Layout
 
 ```text
@@ -132,13 +234,16 @@ autonomous-ai/
 
 ## Verify
 
-Run `python -m unittest discover -s tests -v` and `python -m autonomous_ai evaluate --report work/p8-evaluation-latest.json`. The 69 tests cover event/state idempotency, schema adoption, backup restore, goals, runtime approval/recovery/stopping, desktop permissions/evidence/privacy, memory retrieval and provenance, model telemetry, skill evidence/evaluation/review/rollback, and the P8 replay contract. The replay corpus covers eight persistence, recovery, cancellation, permission, adapter, and retrieval scenarios. Model usage and approximate GPU energy were measured with the active local Qwen endpoint; hosted API charge was zero because no hosted inference was called, while local electricity cost requires the user's energy tariff. See [local model measurement](docs/project/LOCAL_MODEL_MEASUREMENT.md), the dated machine-readable result, P1 audit, P7 record, and UIA compatibility report under `eval/results/`.
+Run `python -m unittest discover -s tests -v` and `python -m autonomous_ai evaluate --report work/p8-evaluation-latest.json`. The current working-tree baseline is 178 passing tests, including 18 Dashboard tests; the deterministic P8 evaluation passes 8/8 tasks. The Dashboard controls listed above remain within their checked server-side boundaries. The 0.1.0 release remains frozen at its separately recorded historical evidence; current working-tree counts must not be read back into that release snapshot.
+
+For a no-desktop, no-model lifecycle soak, run `python scripts/soak_autonomy_control.py --seconds 3600 --toggle-seconds 30`. It writes a machine-readable report under `work/` and refuses to overwrite an existing soak database. Short 6-second and 60-second harness runs have passed; they do not replace the pending hour-scale real-component soak.
 
 ## Reuse review
 
-The upstream audit covers Letta, agentmemory, Mem0, Graphiti, Cognee, Cua Driver, Browser Use, UI-TARS Desktop, and LangGraph. It records licenses, maintenance signals, Windows/local-model compatibility, data and export notes, dependencies, and permission/privacy surfaces. No runtime dependency was adopted; the selected patterns and deferred decisions are documented in [`P1_COMPONENT_AUDIT.md`](docs/research/P1_COMPONENT_AUDIT.md). See [ADR 0001](docs/adr/0001-python-sqlite-foundation.md).
+The upstream audit covers Letta, agentmemory, Mem0, Graphiti, Cognee, Cua Driver, Browser Use, UI-TARS Desktop, LangGraph, OpenHands, AutoGen, agent-windows, and ai-desktop. No runtime dependency was adopted. The scheduler borrows proven checkpoint-before-interrupt, external-stop, serialized-GUI, and fresh-observation patterns while keeping the existing standard-library core. See [`P1_COMPONENT_AUDIT.md`](docs/research/P1_COMPONENT_AUDIT.md), [ADR 0001](docs/adr/0001-python-sqlite-foundation.md), and [ADR 0005](docs/adr/0005-persistent-priority-goal-scheduler.md).
 
 ## Next steps
 
-1. Review the eligible P7 skill candidate before activating it; broader skill families need their own evidence and task suites.
-2. Expand UIA only for target apps that expose unambiguous accessible controls; consider a separately tested `Pane` or `Document` operation if it is needed. Keep the existing `Edit` selector narrow.
+1. Run lease/reflection and resource-bound hour-scale soak tests before installing the lifecycle as a Windows logon task.
+2. Exercise the unified foreground lifecycle with a controlled desktop fixture, including main-process termination and database reopen recovery.
+3. Expand UIA only for target apps that expose unambiguous accessible controls, preserving independent post-action observation and a global emergency stop.

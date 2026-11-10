@@ -5,7 +5,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from autonomous_ai.memory import MemoryCategory, MemoryStatus, MemoryStore
+from autonomous_ai.memory import (MAX_QUERY_CHARS, MAX_QUERY_TERMS, MAX_QUERY_TERM_CHARS,
+    MemoryCategory, MemoryStatus, MemoryStore, _query_terms)
 from autonomous_ai.store import SQLiteStore
 
 
@@ -70,6 +71,119 @@ class MemoryStoreTests(unittest.TestCase):
             memories.record_references("s", 1, [b.memory_id, a.memory_id])
             memories.record_references("s", 1, [b.memory_id, a.memory_id])
             self.assertEqual([b.memory_id, a.memory_id], memories.references("s", 1))
+
+    def test_all_memory_categories_round_trip(self) -> None:
+        with SQLiteStore(self.path) as db:
+            db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            for category in MemoryCategory:
+                memory = memories.add(category, f"Evidence for {category.value}",
+                                      source_event_id="e")
+                self.assertEqual(category, memories.get(memory.memory_id).category)
+
+    def test_confidence_boundaries_are_accepted_and_out_of_range_values_rejected(self) -> None:
+        with SQLiteStore(self.path) as db:
+            db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            for confidence in (0, 1):
+                memory = memories.add(MemoryCategory.SEMANTIC, f"boundary {confidence}",
+                                      source_event_id="e", confidence=confidence)
+                self.assertEqual(confidence, memory.confidence)
+            for confidence in (-0.001, 1.001):
+                with self.subTest(confidence=confidence), self.assertRaises(ValueError):
+                    memories.add(MemoryCategory.SEMANTIC, "out of range",
+                                 source_event_id="e", confidence=confidence)
+
+    def test_valid_from_excludes_memory_until_start_time(self) -> None:
+        with SQLiteStore(self.path) as db:
+            db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            start = datetime.now(timezone.utc) + timedelta(days=1)
+            future = memories.add(MemoryCategory.PROSPECTIVE, "Future appointment",
+                                  source_event_id="e", valid_from=start)
+            before_start = start - timedelta(seconds=1)
+            at_start = start + timedelta(seconds=1)
+            self.assertEqual([], memories.retrieve("appointment", as_of=before_start))
+            self.assertEqual([future.memory_id],
+                             [item.memory.memory_id for item in memories.retrieve("appointment", as_of=at_start)])
+
+    def test_explicit_status_filter_selects_requested_statuses(self) -> None:
+        with SQLiteStore(self.path) as db:
+            db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            active = memories.add(MemoryCategory.SEMANTIC, "Active finding", source_event_id="e")
+            archived = memories.add(MemoryCategory.WORKING, "Archived finding", source_event_id="e")
+            memories.update(archived.memory_id, status=MemoryStatus.ARCHIVED)
+            found = memories.retrieve("finding", statuses=(MemoryStatus.ARCHIVED,))
+            self.assertEqual([archived.memory_id], [item.memory.memory_id for item in found])
+            self.assertNotIn(active.memory_id, [item.memory.memory_id for item in found])
+
+    def test_result_count_limit_is_independent_of_character_budget(self) -> None:
+        with SQLiteStore(self.path) as db:
+            db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            inserted = [memories.add(MemoryCategory.EPISODIC, f"Finding number {index}",
+                                     source_event_id="e") for index in range(5)]
+            found = memories.retrieve("Finding", limit=2, max_chars=1000)
+            self.assertEqual(2, len(found))
+            self.assertLessEqual(sum(len(item.memory.content) for item in found), 1000)
+            self.assertTrue(set(item.memory.memory_id for item in found).issubset(
+                {item.memory_id for item in inserted}))
+
+    def test_natural_chinese_query_matches_overlapping_ngrams(self) -> None:
+        with SQLiteStore(self.path) as db:
+            source = db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            memory = memories.add(MemoryCategory.SEMANTIC,
+                "我偏好聚焦测试、全量测试和关键质量。", source_event_id=source.event_id)
+            found = memories.retrieve("我对主要功能、聚焦测试、全量测试和质量之间有什么偏好？")
+            self.assertIn(memory.memory_id, [item.memory.memory_id for item in found])
+
+    def test_english_whitespace_query_terms_and_retrieval_remain_unchanged(self) -> None:
+        self.assertEqual(["focused", "testing"], _query_terms("Focused testing"))
+        with SQLiteStore(self.path) as db:
+            source = db.append_event("source", {}, event_id="e")
+            memories = MemoryStore(db)
+            memory = memories.add(MemoryCategory.SEMANTIC,
+                "The project favors focused testing and full-suite quality.",
+                source_event_id=source.event_id)
+            found = memories.retrieve("focused testing")
+            self.assertEqual(memory.memory_id, found[0].memory.memory_id)
+
+    def test_oversized_query_has_bounded_terms_and_sql_placeholders(self) -> None:
+        class OversizedQuery(str):
+            last_slice = None
+
+            def __getitem__(self, key):
+                self.last_slice = key
+                return super().__getitem__(key)
+
+        class EmptyResult:
+            @staticmethod
+            def fetchall():
+                return []
+
+        class RecordingConnection:
+            sql = ""
+            params = ()
+
+            def execute(self, sql, params):
+                self.sql, self.params = sql, tuple(params)
+                return EmptyResult()
+
+        class RecordingStore:
+            def __init__(self):
+                self._connection = RecordingConnection()
+
+        store = RecordingStore()
+        query = OversizedQuery("我对主要功能聚焦测试全量测试关键质量有什么偏好？" * 1000)
+        terms = _query_terms(query)
+        self.assertEqual(slice(None, MAX_QUERY_CHARS), query.last_slice)
+        self.assertLessEqual(len(terms), MAX_QUERY_TERMS)
+        self.assertTrue(all(0 < len(term) <= MAX_QUERY_TERM_CHARS for term in terms))
+        self.assertEqual([], MemoryStore(store).retrieve(query))
+        self.assertLessEqual(store._connection.sql.count("lower(content) LIKE ?"), MAX_QUERY_TERMS)
+        self.assertLessEqual(len(store._connection.params), MAX_QUERY_TERMS + 4)
 
 
 if __name__ == "__main__":

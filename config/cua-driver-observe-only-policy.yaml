@@ -1,0 +1,18 @@
+# Dedicated Cua Driver policy for the aiproject foreground observer.
+# Deny-by-default: only a bounded UIA tree read with no screenshot is admitted.
+allow:
+  rules:
+    - tool: get_window_state
+      constraints:
+        include_accessibility_tree:
+          allowed: [true]
+        include_screenshot:
+          allowed: [false]
+        tree_format:
+          allowed: [both]
+        max_elements:
+          min: 1
+          max: 500
+        timeout_ms:
+          min: 100
+          max: 8000
