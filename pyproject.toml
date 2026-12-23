@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "autonomous-ai-foundation"
 version = "0.1.0"
 description = "A persistent, auditable Python and SQLite foundation for an autonomous AI system"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 

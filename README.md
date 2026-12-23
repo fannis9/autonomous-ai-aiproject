@@ -1,5 +1,7 @@
 # Autonomous AI foundation
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 An intentionally small Python + SQLite foundation for a persistent, auditable autonomous AI system. The current local MVP includes evidence-linked memory, a bounded read-only cognition loop, and a narrowly permissioned Windows UI Automation adapter.
 
 ## Scope and milestones
@@ -247,3 +249,9 @@ The upstream audit covers Letta, agentmemory, Mem0, Graphiti, Cognee, Cua Driver
 1. Run lease/reflection and resource-bound hour-scale soak tests before installing the lifecycle as a Windows logon task.
 2. Exercise the unified foreground lifecycle with a controlled desktop fixture, including main-process termination and database reopen recovery.
 3. Expand UIA only for target apps that expose unambiguous accessible controls, preserving independent post-action observation and a global emergency stop.
+
+## License
+
+This project is licensed under [MITNC-1.0](LICENSE) (Copyright © 2026 fannis9).
+MITNC-1.0 is a source-available license based on MIT-style terms that excludes Anthropic, PBC and its affiliates; see [LICENSE](LICENSE) for the full terms.
+Third-party projects referenced in the docs remain under their own licenses.
